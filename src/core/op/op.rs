@@ -27,10 +27,9 @@ assert_impl_all!(Op<f64>: Send, Sync);
 /// and `whichever` writes that forwarding as one plain `match` per
 /// method, with no boxing and no vtable, so a variant added later is
 /// forwarded with no edit here, and a payload that lacks a method fails
-/// to compile. The arms written by hand are the sources' (`Leaf`,
+/// to compile. The only arms written by hand are the sources' (`Leaf`,
 /// `Parameter`, `Input`), which are supplied rather than computed and
-/// have no operation to forward to, and every arm of `forward`, whose
-/// sources need arguments no operation takes.
+/// have no operation to forward to.
 ///
 /// The constructors below are the vocabulary's one spelling, so the
 /// `From` impls `whichever` would add beside them are turned off.
@@ -304,12 +303,10 @@ impl<E: Element> Op<Tensor<E>> {
     /// embedded payload, a parameter's entry in the run's `parameters`
     /// slots, or an input's entry in the run's `inputs` slots.
     ///
-    /// It is the one method written out by hand. A forwarded method hands
-    /// every argument on, but an operation's `forward` takes only its
-    /// operands: the run's slots are for the sources. Forwarding through
-    /// a second method that drops them costs the run loop a second
-    /// dispatch per node, 4 to 5 percent on dispatch-bound graphs, so
-    /// the `match` stays whole.
+    /// An operation's `forward` takes its operands alone, so the mark
+    /// spells the forwarded call with them; the run's slots stay with the
+    /// sources, whose arms are the only ones to read them.
+    #[dispatch(*, call = forward(operands))]
     pub(crate) fn forward(
         &self,
         operands: &[&Tensor<E>],
@@ -320,30 +317,6 @@ impl<E: Element> Op<Tensor<E>> {
             Self::Leaf(leaf) => leaf.0.clone(),
             Self::Parameter(parameter) => parameters[parameter.0.index()].clone(),
             Self::Input(input) => inputs[input.0.index()].clone(),
-            Self::Add(add) => add.forward(operands),
-            Self::Sub(sub) => sub.forward(operands),
-            Self::Mul(mul) => mul.forward(operands),
-            Self::Div(div) => div.forward(operands),
-            Self::Neg(neg) => neg.forward(operands),
-            Self::Map(map) => map.forward(operands),
-            Self::MatMul(matmul) => matmul.forward(operands),
-            Self::Sum(sum) => sum.forward(operands),
-            Self::SumAlong(sum_along) => sum_along.forward(operands),
-            Self::Broadcast(broadcast) => broadcast.forward(operands),
-            Self::BroadcastAlong(broadcast_along) => broadcast_along.forward(operands),
-            Self::Reshape(reshape) => reshape.forward(operands),
-            Self::Permute(permute) => permute.forward(operands),
-            Self::Narrow(narrow) => narrow.forward(operands),
-            Self::Pad(pad) => pad.forward(operands),
-            Self::Unfold(unfold) => unfold.forward(operands),
-            Self::Fold(fold) => fold.forward(operands),
-            Self::Gather(gather) => gather.forward(operands),
-            Self::Scatter(scatter) => scatter.forward(operands),
-            Self::LogSoftmax(log_softmax) => log_softmax.forward(operands),
-            Self::LogSumExp(log_sum_exp) => log_sum_exp.forward(operands),
-            Self::Powf(powf) => powf.forward(operands),
-            Self::Maximum(maximum) => maximum.forward(operands),
-            Self::Step(step) => step.forward(operands),
         }
     }
 }

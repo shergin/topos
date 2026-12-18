@@ -60,7 +60,7 @@ thiserror = "2.0"
 # feature pulls in a TOML parser to find a renamed `whichever`; this
 # crate never renames it, so the build keeps only `proc-macro2`,
 # `quote`, and `syn`, which `thiserror` already brings.
-whichever = { version = "0.10.2", default-features = false }
+whichever = { version = "0.11.0", default-features = false }
 
 [dev-dependencies]
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
