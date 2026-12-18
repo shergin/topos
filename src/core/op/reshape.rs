@@ -1,5 +1,6 @@
 use smallvec::smallvec;
 
+use crate::graph::Opcode;
 use crate::{Element, Recordable, Shape, Tensor};
 
 use super::{Cotangents, Operation, Reads, unary};
@@ -15,6 +16,14 @@ pub(crate) struct Reshape {
 }
 
 impl Reshape {
+    /// Returns the opcode the IR view prints for this operation.
+    pub(crate) fn opcode(&self) -> Opcode {
+        let Reshape { shape } = self;
+        Opcode::Reshape {
+            shape: shape.clone(),
+        }
+    }
+
     /// Returns the arity: one operand.
     pub(crate) fn arity(&self) -> usize {
         1

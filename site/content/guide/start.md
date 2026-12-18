@@ -6,7 +6,7 @@
 cargo add topos
 ```
 
-Rust 1.88 or newer. The default build has `#![forbid(unsafe_code)]` and a handful of small, boring dependencies: `cow_vec`, `libm`, `smallvec`, `static_assertions`, `thiserror`. Everything the crate exists to do — the tape, the derivative rules, the tensor math, the kernels, the optimizers — is its own code. The backends (`accelerate`, `simd`, `metal`, `cuda`) and the notebook cards (`evcxr`) are opt-in features, named later on this page.
+Rust 1.88 or newer. The default build has `#![forbid(unsafe_code)]` and a handful of small, boring dependencies: `cow_vec`, `libm`, `smallvec`, `static_assertions`, `thiserror`, `whichever`. Everything the crate exists to do — the tape, the derivative rules, the tensor math, the kernels, the optimizers — is its own code. The backends (`accelerate`, `simd`, `metal`, `cuda`) and the notebook cards (`evcxr`) are opt-in features, named later on this page.
 
 Two rustdoc maps cover the surface, and nothing moves between them: [`topos::model`](https://docs.rs/topos/latest/topos/model/index.html) to record, train, and checkpoint; [`topos::compiler`](https://docs.rs/topos/latest/topos/compiler/index.html) to inspect, lower, emit, and extend. `use topos::Tape` works either way.
 

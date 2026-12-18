@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::mem::discriminant;
+
 use smallvec::smallvec;
 
 use crate::{MapOperation, Shape, Tensor};
@@ -80,6 +83,22 @@ fn the_two_arity_tables_agree() {
         let opcode = op.opcode();
         assert_eq!(op.arity(), opcode.arity(), "{}", opcode.name());
         assert_eq!(opcode.is_source(), op.arity() == 0, "{}", opcode.name());
+    }
+}
+
+#[test]
+fn no_two_ops_share_an_opcode() {
+    // Each operation file names its own opcode, so a unit op could
+    // return a sibling's tag of the same arity unnoticed by the weld
+    // above. Comparing discriminants keys on the variant alone.
+    let mut seen = HashSet::new();
+    for op in every_op() {
+        let opcode = op.opcode();
+        assert!(
+            seen.insert(discriminant(&opcode)),
+            "{} is claimed by two ops",
+            opcode.name()
+        );
     }
 }
 

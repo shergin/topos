@@ -1,5 +1,6 @@
 use smallvec::smallvec;
 
+use crate::graph::Opcode;
 use crate::{Element, Recordable, Shape, Tensor};
 
 use super::{Cotangents, Operation, Reads, binary};
@@ -19,6 +20,11 @@ use super::{Cotangents, Operation, Reads, binary};
 pub(crate) struct Step;
 
 impl Step {
+    /// Returns the opcode the IR view prints for this operation.
+    pub(crate) fn opcode(&self) -> Opcode {
+        Opcode::Step
+    }
+
     /// Returns the arity: two operands.
     pub(crate) fn arity(&self) -> usize {
         2

@@ -1,5 +1,6 @@
 use smallvec::smallvec;
 
+use crate::graph::Opcode;
 use crate::{Element, Recordable, Shape, Tensor};
 
 use super::{Cotangents, Operation, Reads, unary};
@@ -25,6 +26,24 @@ pub(crate) struct Fold {
 }
 
 impl Fold {
+    /// Returns the opcode the IR view prints for this operation.
+    pub(crate) fn opcode(&self) -> Opcode {
+        let Fold {
+            axis,
+            size,
+            step,
+            dilation,
+            extent,
+        } = *self;
+        Opcode::Fold {
+            axis,
+            size,
+            step,
+            dilation,
+            extent,
+        }
+    }
+
     /// Returns the arity: one operand.
     pub(crate) fn arity(&self) -> usize {
         1

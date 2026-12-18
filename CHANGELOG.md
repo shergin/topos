@@ -47,6 +47,30 @@ The format is based on [Keep a Changelog], and this project adheres to
   six ways, live. `site/plates/` holds the pieces the generator and
   the playground share.
 
+### Changed
+
+- `Op` forwards through [`whichever`](https://crates.io/crates/whichever).
+  Four of its methods -- `arity`, `reads`, `infer_shape`, and
+  `backward` -- were each a hand-written `match` passing the call to
+  the operation the variant holds: 96 arms that said nothing the
+  operation's own file did not already say. They are now
+  `#[dispatch(*)]` declarations, and the attribute writes the same
+  plain `match` back, with no box and no vtable, so a variant added
+  later is forwarded by every method and a payload missing a method
+  fails to compile. The arms left in those methods are the sources'
+  -- leaf, parameter, input -- which are supplied rather than
+  computed and have no operation to forward to. `opcode` moved the
+  same way: each operation builds its own `Opcode` in its own file
+  from an exhaustive destructure, so a field added to an operation
+  does not compile until its opcode accounts for it, and a new test
+  checks that no two operations claim the same opcode. `forward`
+  stays written out: its sources read the run's slots, which no
+  operation's `forward` takes, and routing the operations through a
+  second, forwarded method that drops them cost dispatch-bound runs
+  4 to 5 percent. `whichever` joins the default build with its
+  default feature off, which keeps its tree to `proc-macro2`,
+  `quote`, and `syn`, the crates `thiserror` already brings.
+
 ## [0.13.1] - 2026-09-07
 
 ### Added

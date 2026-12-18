@@ -1,5 +1,6 @@
 use smallvec::smallvec;
 
+use crate::graph::Opcode;
 use crate::{Element, Recordable, Shape, Tensor};
 
 use super::{Cotangents, Operation, Reads, unary};
@@ -19,6 +20,14 @@ pub(crate) struct Broadcast {
 }
 
 impl Broadcast {
+    /// Returns the opcode the IR view prints for this operation.
+    pub(crate) fn opcode(&self) -> Opcode {
+        let Broadcast { shape } = self;
+        Opcode::Broadcast {
+            shape: shape.clone(),
+        }
+    }
+
     /// Returns the arity: one operand.
     pub(crate) fn arity(&self) -> usize {
         1

@@ -1,5 +1,6 @@
 use smallvec::smallvec;
 
+use crate::graph::Opcode;
 use crate::{Element, Recordable, Shape, Tensor};
 
 use super::{Cotangents, Operation, Reads, unary};
@@ -15,6 +16,12 @@ pub(crate) struct SumAlong {
 }
 
 impl SumAlong {
+    /// Returns the opcode the IR view prints for this operation.
+    pub(crate) fn opcode(&self) -> Opcode {
+        let SumAlong { axis } = *self;
+        Opcode::SumAlong { axis }
+    }
+
     /// Returns the arity: one operand.
     pub(crate) fn arity(&self) -> usize {
         1

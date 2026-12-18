@@ -46,10 +46,11 @@ impl Reads {
 /// records it through `Trace` handles.
 ///
 /// It is implemented by each computed `Op` variant and dispatched
-/// through the enum with a plain `match`, so implementations stay
-/// statically sized and the trait never needs to be object safe. Leaves
-/// and parameters do not implement it: they are supplied, not computed,
-/// and the enum's dispatch handles them directly. The rules are pure:
+/// through the enum with the plain `match` `whichever` generates, so
+/// implementations stay statically sized and the trait never needs to
+/// be object safe. Leaves, parameters, and inputs do not implement it:
+/// they are supplied, not computed, and the enum answers for them
+/// directly. The rules are pure:
 /// operands arrive as a positional slice of references gathered by the
 /// engine, results are returned rather than written, and no rule ever
 /// sees the tape, a `ValueId`, or a run buffer. Gradient
