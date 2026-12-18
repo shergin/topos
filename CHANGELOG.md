@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-18
+
 ### Added
 
 - The `Muon` optimizer and the `NewtonSchulz` iteration behind it.
@@ -1487,7 +1489,8 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 [Keep a Changelog]: https://keepachangelog.com/en/1.1.0/
 [Semantic Versioning]: https://semver.org/spec/v2.0.0.html
-[Unreleased]: https://github.com/shergin/topos/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/shergin/topos/compare/v0.13.2...HEAD
+[0.13.2]: https://github.com/shergin/topos/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/shergin/topos/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/shergin/topos/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/shergin/topos/compare/v0.11.0...v0.12.0
