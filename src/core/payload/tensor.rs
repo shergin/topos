@@ -803,9 +803,19 @@ impl<Element: Elementary> Tensor<Element> {
     /// Applies one elementwise transcendental: the backend seam first
     /// for a contiguous dense buffer or for a strided view's buffer
     /// window — which keeps the view, so a broadcast operand hands the
-    /// backend only its distinct elements — and the scalar `fallback`
+    /// backend only its distinct elements — and a scalar reading
     /// everywhere else (constants, declined maps).
-    fn mapped(&self, operation: MapOperation, fallback: impl Fn(&Element) -> Element) -> Self {
+    ///
+    /// The two scalar readings arrive as closures with the operation
+    /// already fixed inside them. Choosing the reading from
+    /// `operation` per element would put a branch in the loop, which
+    /// costs `sqrt` its vector instruction.
+    fn mapped(
+        &self,
+        operation: MapOperation,
+        exact: impl Fn(&Element) -> Element,
+        fast: impl Fn(&Element) -> Element,
+    ) -> Self {
         if let Some(elements) = self.as_slice()
             && let Some(mapped) = Element::map(&MapTask::new(operation, elements))
         {
@@ -840,66 +850,104 @@ impl<Element: Elementary> Tensor<Element> {
         // buffer it takes may differ from a view it never sees,
         // within the envelope.
         if admitted(Backend::Vector, Formula::Map) {
-            return self.map(|element| element.fast(operation));
+            return self.map(fast);
         }
-        self.map(fallback)
+        self.map(exact)
     }
 }
 
 impl<Element: Elementary> Tensor<Element> {
     /// Returns `e` raised to each element.
     pub fn exp(&self) -> Self {
-        self.mapped(MapOperation::Exp, |element| element.exp())
+        self.mapped(
+            MapOperation::Exp,
+            |element| element.exp(),
+            |element| element.fast(MapOperation::Exp),
+        )
     }
 
     /// Returns the natural logarithm of each element.
     pub fn ln(&self) -> Self {
-        self.mapped(MapOperation::Ln, |element| element.ln())
+        self.mapped(
+            MapOperation::Ln,
+            |element| element.ln(),
+            |element| element.fast(MapOperation::Ln),
+        )
     }
 
     /// Returns the square root of each element.
     pub fn sqrt(&self) -> Self {
-        self.mapped(MapOperation::Sqrt, |element| element.sqrt())
+        self.mapped(
+            MapOperation::Sqrt,
+            |element| element.sqrt(),
+            |element| element.fast(MapOperation::Sqrt),
+        )
     }
 
     /// Returns the hyperbolic tangent of each element.
     pub fn tanh(&self) -> Self {
-        self.mapped(MapOperation::Tanh, |element| element.tanh())
+        self.mapped(
+            MapOperation::Tanh,
+            |element| element.tanh(),
+            |element| element.fast(MapOperation::Tanh),
+        )
     }
 
     /// Returns the sine of each element.
     pub fn sin(&self) -> Self {
-        self.mapped(MapOperation::Sin, |element| element.sin())
+        self.mapped(
+            MapOperation::Sin,
+            |element| element.sin(),
+            |element| element.fast(MapOperation::Sin),
+        )
     }
 
     /// Returns the cosine of each element.
     pub fn cos(&self) -> Self {
-        self.mapped(MapOperation::Cos, |element| element.cos())
+        self.mapped(
+            MapOperation::Cos,
+            |element| element.cos(),
+            |element| element.fast(MapOperation::Cos),
+        )
     }
 
     /// Returns the natural logarithm of one plus each element,
     /// accurate near zero.
     pub fn log1p(&self) -> Self {
-        self.mapped(MapOperation::Log1p, |element| element.log1p())
+        self.mapped(
+            MapOperation::Log1p,
+            |element| element.log1p(),
+            |element| element.fast(MapOperation::Log1p),
+        )
     }
 
     /// Returns `e` raised to each element, minus one, accurate near
     /// zero.
     pub fn expm1(&self) -> Self {
-        self.mapped(MapOperation::Expm1, |element| element.expm1())
+        self.mapped(
+            MapOperation::Expm1,
+            |element| element.expm1(),
+            |element| element.fast(MapOperation::Expm1),
+        )
     }
 
     /// Returns the error function of each element.
     pub fn erf(&self) -> Self {
-        self.mapped(MapOperation::Erf, |element| element.erf())
+        self.mapped(
+            MapOperation::Erf,
+            |element| element.erf(),
+            |element| element.fast(MapOperation::Erf),
+        )
     }
 
     /// Returns the derivative of the error function of each element:
     /// the scaled Gaussian `(2/sqrt(pi)) * e^(-x^2)`.
     pub fn erf_derivative(&self) -> Self {
-        self.mapped(MapOperation::ErfDerivative, |element| {
-            element.erf_derivative()
-        })
+        self.mapped(
+            MapOperation::ErfDerivative,
+            |element| element.erf_derivative(),
+            |element| element.fast(MapOperation::ErfDerivative),
+        )
     }
 
     /// Returns each element raised to the matching element of
