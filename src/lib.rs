@@ -122,8 +122,8 @@
 //! over fixed-size arrays, to be compiled into the caller's crate;
 //! [`Plan::sources`] packs the parameters it reads. The function
 //! calls the interpreter's own kernels in the recorded order, so it
-//! computes the bits of [`Network::forward`], and a call allocates
-//! nothing.
+//! computes the bits of [`Network::forward`], and a call of a small
+//! model allocates nothing.
 //!
 //! ```
 //! use topos::{Tape, Tensor};
@@ -137,7 +137,7 @@
 //!
 //! // Written once, by a generator; the text goes into a file the
 //! // serving crate includes.
-//! let text = plan.emit_rust("signal").expect("the dense subset lowers");
+//! let text = plan.emit_rust("signal").expect("every scheduled operation lowers");
 //! assert!(text.contains("pub fn signal<E: topos::Element + Copy>("));
 //!
 //! // Packed whenever the parameters change; read on every call.

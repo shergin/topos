@@ -14,7 +14,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use topos::{EmitError, Tape, Tensor};
+use topos::{EmitError, Network, Symbol, Tape, Tensor};
 
 use cases::{Case, Literal};
 
@@ -28,6 +28,12 @@ fn catalog<E: Literal>() -> Vec<(&'static str, Case<E>)> {
         ("inputs_only", cases::inputs_only()),
         ("scalars", cases::scalars()),
         ("wide", cases::wide()),
+        ("training", cases::training()),
+        ("reductions", cases::reductions()),
+        ("convolution", cases::convolution()),
+        ("convolution_strided", cases::convolution_strided()),
+        ("batched", cases::batched()),
+        ("heads", cases::heads()),
     ]
 }
 
@@ -80,6 +86,42 @@ fn emitted_text_is_independent_of_the_element() {
 }
 
 #[test]
+fn emitted_text_is_independent_of_the_numerics_posture() {
+    for (name, case) in catalog::<f64>() {
+        let fast = case.plan().emit_rust(name).expect("the plan emits");
+        let exact = case
+            .exact_plan()
+            .emit_rust(name)
+            .expect("the exact plan emits");
+        assert_eq!(fast, exact, "{name}: the numerics posture changed the text");
+    }
+}
+
+#[test]
+fn recorded_gradients_are_returned() {
+    for (name, case) in catalog::<f64>() {
+        let Some(loss) = case.loss else {
+            assert!(
+                case.gradients.is_empty(),
+                "{name}: gradients without a loss"
+            );
+            continue;
+        };
+        let text = case.plan().emit_rust(name).expect("the plan emits");
+        let results = case.results();
+        assert!(results.contains(&loss), "{name}: the loss is not returned");
+        for &(_, gradient) in &case.gradients {
+            assert!(
+                results.contains(&gradient),
+                "{name}: a gradient is not returned"
+            );
+            let line = format!("/// - node {}, shaped", gradient.index());
+            assert!(text.contains(&line), "{name}: no returned `{line}`");
+        }
+    }
+}
+
+#[test]
 fn emitted_signature_follows_the_entry() {
     for (name, case) in catalog::<f64>() {
         let text = case.plan().emit_rust(name).expect("the plan emits");
@@ -115,22 +157,47 @@ fn emitted_text_follows_the_function_name() {
     assert_eq!(first.replace("pub fn first<", "pub fn second<"), second);
 }
 
-#[test]
-fn a_reduction_is_unsupported() {
-    let tape: Tape<f64> = Tape::new();
-    let input = tape.input(Tensor::new([2, 3], [1.0, -2.0, 3.0, -4.0, 5.0, -6.0]));
-    let total = (input * input).sum();
-    let total = total.symbol();
-    let network = tape.into_network();
-    let plan = network.entry([total]).lower();
+/// Asserts that the plan over `results` refuses to emit at `node`,
+/// naming the operation `network` records there.
+fn assert_unsupported(network: &Network<f64>, results: &[Symbol], node: Symbol) {
+    let plan = network.entry(results.iter().copied()).lower();
     let error = plan
-        .emit_rust("total")
-        .expect_err("a reduction does not lower to Rust");
-    let EmitError::Unsupported { node, operation } = error else {
-        panic!("a reduction is refused as unsupported, not {error:?}");
+        .emit_rust("unsupported")
+        .expect_err("the plan records an operation Rust emission does not lower");
+    let expected = network.node(node).name();
+    let EmitError::Unsupported {
+        node: index,
+        operation,
+    } = error
+    else {
+        panic!("{expected} is refused as unsupported, not {error:?}");
     };
-    assert_eq!(node, 2, "the sum is the third node");
-    assert_eq!(operation, network.node(total).name());
+    assert_eq!(index, node.index(), "{expected}: the refused node");
+    assert_eq!(operation, expected);
+}
+
+#[test]
+fn fold_gather_and_scatter_are_unsupported() {
+    let tape: Tape<f64> = Tape::new();
+    let signal = tape.input(cases::ramp::<f64>(&[2, 6], 1, 4.0));
+    let folded = signal.unfold(1, 3, 3, 1).fold(1, 3, 3, 1, 6);
+    let folded = folded.symbol();
+    let network = tape.into_network();
+    assert_unsupported(&network, &[folded], folded);
+
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(cases::ramp::<f64>(&[4, 3], 2, 4.0));
+    let selection = tape.input(Tensor::selection([0, 2], 4, 1.0));
+    let gathered = table.gather(selection).symbol();
+    let network = tape.into_network();
+    assert_unsupported(&network, &[gathered], gathered);
+
+    let tape: Tape<f64> = Tape::new();
+    let rows = tape.input(cases::ramp::<f64>(&[2, 3], 3, 4.0));
+    let selection = tape.input(Tensor::selection([3, 1], 4, 1.0));
+    let scattered = rows.scatter(selection).symbol();
+    let network = tape.into_network();
+    assert_unsupported(&network, &[scattered], scattered);
 }
 
 #[test]

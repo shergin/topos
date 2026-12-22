@@ -46,6 +46,30 @@ mod emitted {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/emitted/wide.rs"
     ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/training.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/reductions.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/convolution.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/convolution_strided.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/batched.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/heads.rs"
+    ));
 }
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -53,7 +77,7 @@ use std::array;
 use std::cell::Cell;
 use std::hint::black_box;
 
-use topos::{Parameters, Tensor};
+use topos::{Parameters, Plan, Sources, Tensor};
 
 use cases::{Case, Literal};
 
@@ -116,43 +140,75 @@ fn parameter_sets<E: Literal>(case: &Case<E>) -> Vec<Parameters<E>> {
     vec![initials, remapped]
 }
 
+/// Asserts that `actual` holds exactly the bits of `expected`.
+fn assert_bitwise<E: Bits>(subject: &str, oracle: &str, expected: &Tensor<E>, actual: &[E]) {
+    let expected = expected.to_vec();
+    assert_eq!(
+        expected.len(),
+        actual.len(),
+        "{subject}: the volume differs from {oracle}"
+    );
+    for (index, (expected, actual)) in expected.iter().zip(actual).enumerate() {
+        assert_eq!(
+            expected.bits(),
+            actual.bits(),
+            "{subject}: element {index} is {actual:?}, {oracle} computes {expected:?}"
+        );
+    }
+}
+
 /// Asserts that `returned`, the arrays an emitted function returned
-/// for `feeds`, hold exactly the bits `Network::forward` computes for
-/// the case's results under `parameters`.
+/// for `feeds`, hold exactly the bits of three oracles under
+/// `parameters`:
+///
+/// - `Network::forward`, the interpreter, for every result;
+/// - a run of `exact`, the case's plan under `Numerics::Exact`, whose
+///   fused kernels (the convolution, the pool) the emitted code does
+///   not use;
+/// - for a case that records gradients, the engine's reverse mode
+///   over the interpreter's run, for every recorded gradient.
 fn assert_conforms<E: Bits>(
     subject: &str,
     case: &Case<E>,
+    exact: &Plan<E>,
     parameters: &Parameters<E>,
     feeds: &[&[E]],
     returned: &[&[E]],
 ) {
     let network = &case.network;
-    let run = network.forward(
-        parameters,
+    let fed = || {
         case.inputs.iter().zip(feeds).map(|(&symbol, feed)| {
-            (
-                symbol,
-                Tensor::new(network.node(symbol).shape(), feed.to_vec()),
-            )
-        }),
-    );
+            let shape = network.node(symbol).shape().clone();
+            (symbol, Tensor::new(shape, feed.to_vec()))
+        })
+    };
     let results = case.results();
     assert_eq!(results.len(), returned.len(), "{subject}: result count");
-    for (position, (&symbol, actual)) in results.iter().zip(returned).enumerate() {
-        let expected = run.of(symbol).to_vec();
-        assert_eq!(
-            expected.len(),
-            actual.len(),
-            "{subject}: result {position} has the wrong volume"
+
+    let run = network.forward(parameters, fed());
+    let planned = exact.forward(parameters, fed());
+    for (position, (&symbol, &actual)) in results.iter().zip(returned).enumerate() {
+        let subject = format!("{subject}, result {position}");
+        assert_bitwise(&subject, "the interpreter", run.of(symbol), actual);
+        assert_bitwise(&subject, "the exact plan", planned.of(symbol), actual);
+    }
+
+    let Some(loss) = case.loss else {
+        return;
+    };
+    let reverse = run.backward(loss).parameters(parameters);
+    for &(parameter, gradient) in &case.gradients {
+        let position = results
+            .iter()
+            .position(|&symbol| symbol == gradient)
+            .expect("every recorded gradient is a result");
+        let subject = format!("{subject}, the gradient at result {position}");
+        assert_bitwise(
+            &subject,
+            "the reverse mode",
+            reverse.of(parameter),
+            returned[position],
         );
-        for (index, (expected, actual)) in expected.iter().zip(actual.iter()).enumerate() {
-            assert_eq!(
-                expected.bits(),
-                actual.bits(),
-                "{subject}: result {position} element {index} is {actual:?}, \
-                 the interpreter computes {expected:?}"
-            );
-        }
     }
 }
 
@@ -164,9 +220,10 @@ fn assert_conforms<E: Bits>(
 fn assert_case_conforms<E: Bits>(
     subject: &str,
     case: &Case<E>,
-    mut call: impl FnMut(&topos::Sources<E>, usize) -> (Vec<Vec<E>>, Vec<Vec<E>>),
+    mut call: impl FnMut(&Sources<E>, usize) -> (Vec<Vec<E>>, Vec<Vec<E>>),
 ) {
     let plan = case.plan();
+    let exact = case.exact_plan();
     for (set, parameters) in parameter_sets(case).iter().enumerate() {
         let sources = plan.sources(parameters);
         for feed in 0..FEEDS {
@@ -174,7 +231,7 @@ fn assert_case_conforms<E: Bits>(
             let inputs: Vec<&[E]> = inputs.iter().map(Vec::as_slice).collect();
             let returned: Vec<&[E]> = returned.iter().map(Vec::as_slice).collect();
             let subject = format!("{subject}, parameter set {set}, feed {feed}");
-            assert_conforms(&subject, case, parameters, &inputs, &returned);
+            assert_conforms(&subject, case, &exact, parameters, &inputs, &returned);
         }
     }
 }
@@ -267,6 +324,189 @@ fn wide_conforms<E: Bits>() {
         let output = emitted::wide(sources, &input);
         (vec![input.to_vec()], vec![output.to_vec()])
     });
+}
+
+fn training_conforms<E: Bits>() {
+    let case = cases::training::<E>();
+    assert_case_conforms("training", &case, |sources, feed| {
+        let input = self::feed::<E, 32>(feed, 0);
+        let target = self::feed::<E, 12>(feed, 1);
+        let (loss, hidden_weights, hidden_bias, output_weights, output_bias) =
+            emitted::training(sources, &input, &target);
+        let returned = vec![
+            loss.to_vec(),
+            hidden_weights.to_vec(),
+            hidden_bias.to_vec(),
+            output_weights.to_vec(),
+            output_bias.to_vec(),
+        ];
+        (vec![input.to_vec(), target.to_vec()], returned)
+    });
+}
+
+fn reductions_conform<E: Bits>() {
+    let case = cases::reductions::<E>();
+    assert_case_conforms("reductions", &case, |sources, feed| {
+        let input = self::feed::<E, 24>(feed, 0);
+        let (
+            first,
+            middle,
+            last,
+            flat,
+            deferred,
+            strided,
+            reread,
+            window,
+            mean,
+            unit,
+            single,
+            permuted,
+        ) = emitted::reductions(sources, &input);
+        let returned = vec![
+            first.to_vec(),
+            middle.to_vec(),
+            last.to_vec(),
+            flat.to_vec(),
+            deferred.to_vec(),
+            strided.to_vec(),
+            reread.to_vec(),
+            window.to_vec(),
+            mean.to_vec(),
+            unit.to_vec(),
+            single.to_vec(),
+            permuted.to_vec(),
+        ];
+        (vec![input.to_vec()], returned)
+    });
+}
+
+fn convolution_conforms<E: Bits>() {
+    let case = cases::convolution::<E>();
+    assert_case_conforms("convolution", &case, |sources, feed| {
+        let image = self::feed::<E, 384>(feed, 0);
+        let (pooled, features) = emitted::convolution(sources, &image);
+        (
+            vec![image.to_vec()],
+            vec![pooled.to_vec(), features.to_vec()],
+        )
+    });
+}
+
+fn convolution_strided_conforms<E: Bits>() {
+    let case = cases::convolution_strided::<E>();
+    assert_case_conforms("convolution_strided", &case, |sources, feed| {
+        let image = self::feed::<E, 98>(feed, 0);
+        let features = emitted::convolution_strided(sources, &image);
+        (vec![image.to_vec()], vec![features.to_vec()])
+    });
+}
+
+fn batched_conforms<E: Bits>() {
+    let case = cases::batched::<E>();
+    assert_case_conforms("batched", &case, |sources, feed| {
+        let query = self::feed::<E, 120>(feed, 0);
+        let lone = self::feed::<E, 24>(feed, 1);
+        let (mixed, projected, padded, scores) = emitted::batched(sources, &query, &lone);
+        let returned = vec![
+            mixed.to_vec(),
+            projected.to_vec(),
+            padded.to_vec(),
+            scores.to_vec(),
+        ];
+        (vec![query.to_vec(), lone.to_vec()], returned)
+    });
+}
+
+fn heads_conform<E: Bits>() {
+    let case = cases::heads::<E>();
+    assert_case_conforms("heads", &case, |sources, feed| {
+        let input = self::feed::<E, 12>(feed, 0);
+        let (
+            rows,
+            columns,
+            middle,
+            reduced_rows,
+            reduced_columns,
+            probabilities,
+            unit,
+            attended,
+            loss,
+            gradient,
+        ) = emitted::heads(sources, &input);
+        let returned = vec![
+            rows.to_vec(),
+            columns.to_vec(),
+            middle.to_vec(),
+            reduced_rows.to_vec(),
+            reduced_columns.to_vec(),
+            probabilities.to_vec(),
+            unit.to_vec(),
+            attended.to_vec(),
+            loss.to_vec(),
+            gradient.to_vec(),
+        ];
+        (vec![input.to_vec()], returned)
+    });
+}
+
+#[test]
+fn an_emitted_training_step_is_the_oracle_training_step_in_f64() {
+    training_conforms::<f64>();
+}
+
+#[test]
+fn an_emitted_training_step_is_the_oracle_training_step_in_f32() {
+    training_conforms::<f32>();
+}
+
+#[test]
+fn reductions_conform_in_f64() {
+    reductions_conform::<f64>();
+}
+
+#[test]
+fn reductions_conform_in_f32() {
+    reductions_conform::<f32>();
+}
+
+#[test]
+fn convolution_conforms_in_f64() {
+    convolution_conforms::<f64>();
+}
+
+#[test]
+fn convolution_conforms_in_f32() {
+    convolution_conforms::<f32>();
+}
+
+#[test]
+fn convolution_strided_conforms_in_f64() {
+    convolution_strided_conforms::<f64>();
+}
+
+#[test]
+fn convolution_strided_conforms_in_f32() {
+    convolution_strided_conforms::<f32>();
+}
+
+#[test]
+fn batched_conforms_in_f64() {
+    batched_conforms::<f64>();
+}
+
+#[test]
+fn batched_conforms_in_f32() {
+    batched_conforms::<f32>();
+}
+
+#[test]
+fn heads_conform_in_f64() {
+    heads_conform::<f64>();
+}
+
+#[test]
+fn heads_conform_in_f32() {
+    heads_conform::<f32>();
 }
 
 #[test]
@@ -362,6 +602,7 @@ fn sources_from_a_second_recording_are_accepted() {
     assert_conforms(
         "wide, packed from a second recording",
         &first,
+        &first.exact_plan(),
         first_parameters,
         &[&input],
         &[&output],
@@ -470,4 +711,17 @@ fn a_call_allocates_nothing() {
         0,
         "a call of the emitted function allocated"
     );
+}
+
+#[test]
+fn an_emitted_training_step_allocates_nothing() {
+    let case = cases::training::<f64>();
+    let sources = case.plan().sources(&case.network.parameters());
+    let input = feed::<f64, 32>(0, 0);
+    let target = feed::<f64, 12>(0, 1);
+    let before = allocations();
+    let step = emitted::training(black_box(&sources), black_box(&input), black_box(&target));
+    let after = allocations();
+    black_box(step);
+    assert_eq!(after - before, 0, "a loss-and-gradients call allocated");
 }

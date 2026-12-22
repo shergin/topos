@@ -9,7 +9,10 @@
 //! that are exact in both `f32` and `f64`, so one emitted text serves
 //! both element types.
 
-use topos::{Activation, Element, Mlp, Module, Network, Plan, Shape, Symbol, Tape, Tensor};
+use topos::{
+    Activation, Element, Mlp, Module, Network, Numerics, Plan, Shape, Symbol, Tape, Tensor, conv2d,
+    max_pool, scaled_dot_product,
+};
 
 /// One recorded network and the symbols that frame its entry.
 pub struct Case<E> {
@@ -20,6 +23,11 @@ pub struct Case<E> {
     pub roots: Vec<Symbol>,
     /// The entry's observes, returned after the roots.
     pub observes: Vec<Symbol>,
+    /// The scalar loss whose gradients the case records, if any.
+    pub loss: Option<Symbol>,
+    /// Each differentiated parameter with its recorded gradient, in
+    /// `Adjoints::pairs` order; the gradients are among the results.
+    pub gradients: Vec<(Symbol, Symbol)>,
 }
 
 impl<E: Element> Case<E> {
@@ -28,6 +36,16 @@ impl<E: Element> Case<E> {
         self.network
             .entry(self.roots.iter().copied())
             .observe(self.observes.iter().copied())
+            .lower()
+    }
+
+    /// Lowers the case's entry under `Numerics::Exact`, where the
+    /// plan's fused kernels compute the reference bits.
+    pub fn exact_plan(&self) -> Plan<E> {
+        self.network
+            .entry(self.roots.iter().copied())
+            .observe(self.observes.iter().copied())
+            .numerics(Numerics::Exact)
             .lower()
     }
 
@@ -83,6 +101,8 @@ pub fn mlp_relu<E: Literal>() -> Case<E> {
         inputs: vec![input],
         roots: vec![output],
         observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
     }
 }
 
@@ -105,6 +125,8 @@ pub fn mlp_tanh_batch<E: Literal>() -> Case<E> {
         inputs: vec![input],
         roots: vec![output],
         observes: vec![hidden],
+        loss: None,
+        gradients: Vec::new(),
     }
 }
 
@@ -142,6 +164,8 @@ pub fn elementwise<E: Literal>() -> Case<E> {
         inputs,
         roots,
         observes,
+        loss: None,
+        gradients: Vec::new(),
     }
 }
 
@@ -191,6 +215,8 @@ pub fn views<E: Literal>() -> Case<E> {
         inputs,
         roots,
         observes,
+        loss: None,
+        gradients: Vec::new(),
     }
 }
 
@@ -209,6 +235,8 @@ pub fn inputs_only<E: Literal>() -> Case<E> {
         inputs,
         roots,
         observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
     }
 }
 
@@ -229,6 +257,8 @@ pub fn scalars<E: Literal>() -> Case<E> {
         inputs,
         roots,
         observes,
+        loss: None,
+        gradients: Vec::new(),
     }
 }
 
@@ -248,5 +278,197 @@ pub fn wide<E: Literal>() -> Case<E> {
         inputs,
         roots,
         observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// One training step's arithmetic: a two-layer ReLU network, its
+/// squared error against a fed target, and the recorded gradient of
+/// that loss for every parameter.
+pub fn training<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let input = tape.input(ramp::<E>(&[4, 8], 1, 8.0));
+    let target = tape.input(ramp::<E>(&[4, 3], 6, 8.0));
+    let hidden_weights = tape.parameter(ramp::<E>(&[8, 16], 2, 16.0));
+    let hidden_bias = tape.parameter(ramp::<E>(&[16], 3, 16.0));
+    let output_weights = tape.parameter(ramp::<E>(&[16, 3], 4, 16.0));
+    let output_bias = tape.parameter(ramp::<E>(&[3], 5, 16.0));
+    let hidden = input.matmul(hidden_weights);
+    let hidden = (hidden + hidden_bias.broadcast_along_like(0, hidden)).relu();
+    let output = hidden.matmul(output_weights);
+    let output = output + output_bias.broadcast_along_like(0, output);
+    let error = output - target;
+    let loss = (error * error).sum();
+    let adjoints = tape.differentiate(
+        loss,
+        [hidden_weights, hidden_bias, output_weights, output_bias],
+    );
+    let gradients = adjoints.pairs().to_vec();
+    let mut roots = vec![loss.symbol()];
+    roots.extend(gradients.iter().map(|&(_, gradient)| gradient));
+    let inputs = vec![input.symbol(), target.symbol()];
+    let loss = loss.symbol();
+    Case {
+        network: tape.into_network(),
+        inputs,
+        roots,
+        observes: Vec::new(),
+        loss: Some(loss),
+        gradients,
+    }
+}
+
+/// Sums and means over every axis of a rank-3 value, over deferred
+/// expressions, plain inputs, strided views, and narrowed windows.
+pub fn reductions<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let input = tape.input(ramp::<E>(&[2, 3, 4], 1, 8.0));
+    let weights = tape.parameter(ramp::<E>(&[2, 3, 4], 2, 8.0));
+
+    let first = (input * weights - input).sum_along(0);
+    let middle = (input + weights).tanh().sum_along(1);
+    let last = input.sum_along(2);
+    let flat = weights.sum();
+    let deferred = (last * last).sum();
+    // The permuted view is reduced, returned, and read again.
+    let permuted = input.permute([2, 0, 1]);
+    let strided = permuted.sum();
+    let reread = (permuted * permuted).sum_along(0);
+    let window = input.narrow(1, 1, 2).sum_along(1);
+    let mean = (input * input).mean_along(2);
+    let unit = input.narrow(0, 1, 1).sum_along(0);
+    let single = input.narrow(0, 1, 1).narrow(1, 2, 1).narrow(2, 3, 1).sum();
+
+    let inputs = vec![input.symbol()];
+    let roots = [
+        first, middle, last, flat, deferred, strided, reread, window, mean, unit, single,
+    ]
+    .map(|value| value.symbol())
+    .to_vec();
+    let observes = vec![permuted.symbol()];
+    Case {
+        network: tape.into_network(),
+        inputs,
+        roots,
+        observes,
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// A padded convolution, ReLU, and a two-by-two max pool over a batch
+/// of two three-channel images.
+pub fn convolution<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let image = tape.input(ramp::<E>(&[2, 3, 8, 8], 1, 8.0));
+    let weights = tape.parameter(ramp::<E>(&[4, 3, 3, 3], 2, 16.0));
+    let bias = tape.parameter(ramp::<E>(&[4], 3, 16.0));
+    let features = conv2d(image, weights, bias, 1, 1).relu();
+    let pooled = max_pool(features, 2, 2);
+    let inputs = vec![image.symbol()];
+    let roots = vec![pooled.symbol()];
+    let observes = vec![features.symbol()];
+    Case {
+        network: tape.into_network(),
+        inputs,
+        roots,
+        observes,
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// A convolution with stride two and no padding.
+pub fn convolution_strided<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let image = tape.input(ramp::<E>(&[1, 2, 7, 7], 1, 8.0));
+    let weights = tape.parameter(ramp::<E>(&[3, 2, 3, 3], 2, 16.0));
+    let bias = tape.parameter(ramp::<E>(&[3], 3, 16.0));
+    let features = conv2d(image, weights, bias, 2, 0);
+    let inputs = vec![image.symbol()];
+    let roots = vec![features.symbol()];
+    Case {
+        network: tape.into_network(),
+        inputs,
+        roots,
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// Rank-4 batched products, one with a transposed right operand, one
+/// over a batch axis of extent one, one feeding another, and a
+/// deferred expression padded along two axes.
+pub fn batched<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let query = tape.input(ramp::<E>(&[2, 3, 4, 5], 1, 8.0));
+    let lone = tape.input(ramp::<E>(&[1, 2, 3, 4], 2, 8.0));
+    let key = tape.parameter(ramp::<E>(&[2, 3, 6, 5], 3, 8.0));
+    let projection = tape.parameter(ramp::<E>(&[1, 2, 4, 2], 4, 8.0));
+    let scores = query.matmul(key.permute([0, 1, 3, 2]));
+    let mixed = scores.matmul(key);
+    let projected = lone.matmul(projection);
+    let padded = (scores * scores).pad(2, 1, 7).pad(3, 2, 9);
+    let inputs = vec![query.symbol(), lone.symbol()];
+    let roots = vec![mixed.symbol(), projected.symbol(), padded.symbol()];
+    let observes = vec![scores.symbol()];
+    Case {
+        network: tape.into_network(),
+        inputs,
+        roots,
+        observes,
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// The fused log-domain heads along every axis, a softmax, masked
+/// attention, and the recorded gradient of a loss on a log-softmax.
+pub fn heads<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let input = tape.input(ramp::<E>(&[3, 4], 1, 8.0));
+    let weights = tape.parameter(ramp::<E>(&[4, 5], 2, 8.0));
+    let cube = tape.leaf(ramp::<E>(&[2, 3, 4], 3, 8.0));
+    let mask = tape.leaf(ramp::<E>(&[3, 3], 4, 8.0));
+    let scale = tape.parameter(ramp::<E>(&[], 5, 16.0));
+
+    let logits = input.matmul(weights);
+    let rows = logits.log_softmax(1);
+    let columns = logits.log_softmax(0);
+    let middle = cube.log_softmax(1);
+    let reduced_rows = logits.logsumexp(1);
+    let reduced_columns = (logits * logits).logsumexp(0);
+    let probabilities = logits.softmax(1);
+    let unit = logits.narrow(1, 2, 1).log_softmax(1);
+    let attended = scaled_dot_product(logits, logits, logits, mask, scale);
+    let loss = (rows * rows).sum();
+    let adjoints = tape.differentiate(loss, [weights]);
+    let gradients = adjoints.pairs().to_vec();
+
+    let inputs = vec![input.symbol()];
+    let mut roots = [
+        rows,
+        columns,
+        middle,
+        reduced_rows,
+        reduced_columns,
+        probabilities,
+        unit,
+        attended,
+        loss,
+    ]
+    .map(|value| value.symbol())
+    .to_vec();
+    roots.extend(gradients.iter().map(|&(_, gradient)| gradient));
+    let loss = loss.symbol();
+    Case {
+        network: tape.into_network(),
+        inputs,
+        roots,
+        observes: Vec::new(),
+        loss: Some(loss),
+        gradients,
     }
 }

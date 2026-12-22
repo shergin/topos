@@ -6,12 +6,18 @@ use crate::payload::Layout;
 /// How an emitted loop names the element it is computing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Walk {
+    /// The first logical element, with no loop at all: the seed of a
+    /// reduction over everything.
+    First,
     /// One `index` over the logical positions, for values every
     /// operand of which reads in buffer order or reads one element.
     Flat,
     /// One `index_<axis>` per axis of extent above one, for values
     /// with an operand that reads through its strides.
     Nested,
+    /// The nested position with one axis held at its first element:
+    /// the seed of a reduction along that axis.
+    Seed(usize),
 }
 
 /// A strided view over a named buffer of emitted code: the emit-time
@@ -106,12 +112,21 @@ impl View {
     /// Panics if `walk` is flat and this view does not walk flat; the
     /// emitter chooses the walk from the views it will render.
     pub(super) fn element(&self, walk: Walk) -> String {
+        format!("{}[{}]", self.buffer, self.position(walk))
+    }
+
+    /// Renders the buffer index of the element the loop of `walk` is
+    /// positioned at.
+    ///
+    /// # Panics
+    /// Panics as [`element`](Self::element) panics.
+    pub(super) fn position(&self, walk: Walk) -> String {
         let offset = self.layout.offset();
         let mut terms: Vec<String> = Vec::new();
         if offset > 0 {
             terms.push(offset.to_string());
         }
-        if self.is_uniform() {
+        if self.is_uniform() || walk == Walk::First {
             // One element, whatever the loop's position.
         } else if walk == Walk::Flat {
             assert!(self.is_flat(), "a flat walk reads contiguous views");
@@ -119,6 +134,9 @@ impl View {
         } else {
             let axes = self.layout.shape().axes();
             for (axis, (&extent, &stride)) in axes.iter().zip(self.layout.strides()).enumerate() {
+                if walk == Walk::Seed(axis) {
+                    continue;
+                }
                 match (extent, stride) {
                     (1, _) | (_, 0) => {}
                     (_, 1) => terms.push(format!("index_{axis}")),
@@ -126,12 +144,21 @@ impl View {
                 }
             }
         }
-        let position = if terms.is_empty() {
+        if terms.is_empty() {
             "0".to_string()
         } else {
             terms.join(" + ")
-        };
-        format!("{}[{position}]", self.buffer)
+        }
+    }
+
+    /// Renders the buffer as a slice starting at the element the loop
+    /// of `walk` is positioned at: one matrix of a batch, as a kernel
+    /// operand.
+    pub(super) fn slice_from(&self, walk: Walk) -> String {
+        match self.position(walk).as_str() {
+            "0" => self.slice(),
+            position => format!("&{}[{position}..]", self.buffer),
+        }
     }
 
     /// Renders the buffer as a slice whose first element is this

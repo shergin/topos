@@ -81,6 +81,12 @@ impl Expression {
         self.rendered(walk).text
     }
 
+    /// Renders the element as the receiver of a method call:
+    /// parenthesized unless it binds as tightly as a path.
+    pub(super) fn receiver(&self, walk: Walk) -> String {
+        self.rendered(walk).grouped()
+    }
+
     /// Renders this expression with the fact a consumer needs to
     /// embed it: whether the text binds as tightly as a path.
     ///

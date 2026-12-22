@@ -14,8 +14,9 @@ struct Emitter {
     /// schedule skips.
     values: Vec<Option<Expression>>,
     /// Per plan index, whether the node may stay an unevaluated
-    /// expression: exactly one consumer reads it, that consumer is
-    /// elementwise, and the caller did not declare it a result.
+    /// expression: exactly one consumer reads it, that consumer can
+    /// compute it in passing, and the caller did not declare it a
+    /// result.
     deferrable: Vec<bool>,
     /// The function's arguments after the sources, in schedule order.
     arguments: Vec<String>,
@@ -65,6 +66,22 @@ impl Emitter {
             .expect("an operand read through its layout is materialized")
     }
 
+    /// Opens one loop per `(axis, extent)` pair, outermost first, and
+    /// returns the depth of the innermost body.
+    fn open(&mut self, looped: &[(usize, usize)]) -> usize {
+        for (depth, (axis, extent)) in looped.iter().enumerate() {
+            self.line(depth, &format!("for index_{axis} in 0..{extent} {{"));
+        }
+        looped.len()
+    }
+
+    /// Closes the loops opened down to `depth`.
+    fn close(&mut self, depth: usize) {
+        for level in (0..depth).rev() {
+            self.line(level, "}");
+        }
+    }
+
     /// Writes the loop that computes `expression` into a fresh array
     /// named for node `index`, and returns the array's view.
     ///
@@ -76,38 +93,288 @@ impl Emitter {
         let volume = shape.volume();
         let output = View::owned(name.clone(), shape.clone());
         if volume == 1 {
-            let element = expression.render(Walk::Flat);
+            let element = expression.render(Walk::First);
             self.line(0, &format!("let {name} = [{element}];"));
             return output;
         }
         self.line(0, &format!("let mut {name} = [E::zero(); {volume}];"));
         let walk = expression.walk();
         let assignment = format!("{} = {};", output.element(walk), expression.render(walk));
-        match walk {
-            Walk::Flat => {
-                self.line(0, &format!("for index in 0..{volume} {{"));
-                self.line(1, &assignment);
-                self.line(0, "}");
-            }
-            Walk::Nested => {
-                let looped: Vec<(usize, usize)> = shape
-                    .axes()
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .filter(|&(_, extent)| extent > 1)
-                    .collect();
-                for (depth, (axis, extent)) in looped.iter().enumerate() {
-                    self.line(depth, &format!("for index_{axis} in 0..{extent} {{"));
-                }
-                self.line(looped.len(), &assignment);
-                for depth in (0..looped.len()).rev() {
-                    self.line(depth, "}");
-                }
-            }
+        if walk == Walk::Flat {
+            self.line(0, &format!("for index in 0..{volume} {{"));
+            self.line(1, &assignment);
+            self.line(0, "}");
+        } else {
+            let depth = self.open(&looped(shape));
+            self.line(depth, &assignment);
+            self.close(depth);
         }
         output
     }
+
+    /// Writes the product of two operands into an array named for node
+    /// `index`: one call of the reference kernel per position of the
+    /// leading axes, in the interpreter's batch order. A rank-2
+    /// product has no leading axes and is the one call.
+    ///
+    /// Each batch position names one matrix of each operand and of
+    /// the output. Narrowing a view's trailing two axes to their
+    /// first element leaves a view whose position is where that
+    /// matrix starts, so the loop nest hands the kernel three slices
+    /// and the matrix strides, and a strided operand is passed as it
+    /// stands.
+    fn multiply(&mut self, index: usize, left: &View, right: &View, shape: &Shape) -> View {
+        let rank = shape.rank();
+        let corner =
+            |view: &View| view.relaid(view.layout().narrow(rank - 2, 0, 1).narrow(rank - 1, 0, 1));
+        let operand = |view: &View| {
+            let strides = view.layout().strides();
+            format!(
+                "{}, [{}, {}],",
+                corner(view).slice_from(Walk::Nested),
+                strides[rank - 2],
+                strides[rank - 1]
+            )
+        };
+        let name = format!("value_{index}");
+        let output = View::owned(name.clone(), shape.clone());
+        let (rows, columns) = (shape.axes()[rank - 2], shape.axes()[rank - 1]);
+        let inner = left.layout().shape().axes()[rank - 1];
+        let batch = looped(&Shape::new(shape.axes()[..rank - 2].iter().copied()));
+        let product = if batch.is_empty() {
+            format!("&mut {name},")
+        } else {
+            format!(
+                "&mut {name}[{}..][..{}],",
+                corner(&output).position(Walk::Nested),
+                rows * columns
+            )
+        };
+        self.line(
+            0,
+            &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
+        );
+        let depth = self.open(&batch);
+        self.line(depth, "topos::reference::multiply_into(");
+        self.line(depth + 1, "&topos::GemmTask::new(");
+        self.line(depth + 2, &operand(left));
+        self.line(depth + 2, &operand(right));
+        self.line(depth + 2, &format!("{rows}, {inner}, {columns},"));
+        self.line(depth + 1, "),");
+        self.line(depth + 1, &product);
+        self.line(depth, ");");
+        self.close(depth);
+        output
+    }
+
+    /// Writes the sum of every element of `operand`, which walks
+    /// flat, into a one-element array named for node `index`.
+    ///
+    /// The elements are folded in logical order from the first, in
+    /// the element's accumulator type, and demoted once: the order
+    /// and the precision of the interpreter's own sum. A sum is where
+    /// reassociation would enter, so the loop is written to leave the
+    /// compiler nothing to reorder.
+    fn sum(&mut self, index: usize, operand: &Expression, source: &Shape) -> View {
+        let name = format!("value_{index}");
+        let volume = source.volume();
+        let seed = operand.receiver(Walk::First);
+        self.line(0, &format!("let {name} = {{"));
+        if volume == 1 {
+            self.line(1, &format!("let total = {seed}.promote();"));
+        } else {
+            self.line(1, &format!("let mut total = {seed}.promote();"));
+            self.line(1, &format!("for index in 1..{volume} {{"));
+            let term = operand.receiver(Walk::Flat);
+            self.line(2, &format!("total = total + {term}.promote();"));
+            self.line(1, "}");
+        }
+        self.line(1, "[E::demote(total)]");
+        self.line(0, "};");
+        View::owned(name, Shape::scalar())
+    }
+
+    /// Writes the sum of `operand` along `axis` into an array named
+    /// for node `index`, shaped `shape`: the operand's shape, `source`,
+    /// with that axis removed.
+    ///
+    /// Every output element owns one accumulator, folded along the
+    /// axis in ascending order from its first term, as the
+    /// interpreter folds it. The reduced axis is the innermost loop
+    /// and the operand may still be a deferred expression, so a
+    /// reduction of elementwise arithmetic is one loop nest with no
+    /// buffer between them.
+    fn sum_along(
+        &mut self,
+        index: usize,
+        operand: &Expression,
+        source: &Shape,
+        axis: usize,
+        shape: &Shape,
+    ) -> View {
+        let name = format!("value_{index}");
+        let output = View::owned(name.clone(), shape.clone());
+        // The output as the loops below address it: through the
+        // operand's axes, with the reduced axis moving nothing.
+        let target = output.relaid(output.layout().broadcast_along(axis, source));
+        self.line(
+            0,
+            &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
+        );
+        let kept: Vec<(usize, usize)> = looped(source)
+            .into_iter()
+            .filter(|&(position, _)| position != axis)
+            .collect();
+        let depth = self.open(&kept);
+        let extent = source.axes()[axis];
+        let seed = operand.receiver(Walk::Seed(axis));
+        if extent == 1 {
+            self.line(depth, &format!("let total = {seed}.promote();"));
+        } else {
+            self.line(depth, &format!("let mut total = {seed}.promote();"));
+            self.line(depth, &format!("for index_{axis} in 1..{extent} {{"));
+            let term = operand.receiver(Walk::Nested);
+            self.line(depth + 1, &format!("total = total + {term}.promote();"));
+            self.line(depth, "}");
+        }
+        self.line(
+            depth,
+            &format!("{} = E::demote(total);", target.element(Walk::Nested)),
+        );
+        self.close(depth);
+        output
+    }
+
+    /// Writes the fused log-sum-exp of the view `operand` along
+    /// `axis` into an array named for node `index`: the reduced form
+    /// when `normalized` is false, shaped as `source` without the
+    /// axis, and the log-softmax when it is true, shaped as `source`.
+    ///
+    /// The statements are the interpreter's formula spelled per lane,
+    /// in its order: the lane's maximum folded from its first
+    /// element, the exponentials of the shifted lane summed in the
+    /// accumulator type and demoted once, and the logarithm of that
+    /// sum. The reduced form adds the maximum back; the normalized
+    /// form subtracts the logarithm from every shifted element.
+    fn log_sum_exp(
+        &mut self,
+        index: usize,
+        operand: &View,
+        source: &Shape,
+        axis: usize,
+        shape: &Shape,
+        normalized: bool,
+    ) -> View {
+        let name = format!("value_{index}");
+        let output = View::owned(name.clone(), shape.clone());
+        self.line(
+            0,
+            &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
+        );
+        let kept: Vec<(usize, usize)> = looped(source)
+            .into_iter()
+            .filter(|&(position, _)| position != axis)
+            .collect();
+        let depth = self.open(&kept);
+        let extent = source.axes()[axis];
+        let first = operand.element(Walk::Seed(axis));
+        let element = operand.element(Walk::Nested);
+        if extent == 1 {
+            self.line(depth, &format!("let peak = {first};"));
+            self.line(
+                depth,
+                &format!("let total = ({first} - peak).exp().promote();"),
+            );
+        } else {
+            self.line(depth, &format!("let mut peak = {first};"));
+            self.line(depth, &format!("for index_{axis} in 1..{extent} {{"));
+            self.line(depth + 1, &format!("peak = peak.maximum(&{element});"));
+            self.line(depth, "}");
+            self.line(
+                depth,
+                &format!("let mut total = ({first} - peak).exp().promote();"),
+            );
+            self.line(depth, &format!("for index_{axis} in 1..{extent} {{"));
+            self.line(
+                depth + 1,
+                &format!("total = total + ({element} - peak).exp().promote();"),
+            );
+            self.line(depth, "}");
+        }
+        if normalized {
+            self.line(depth, "let normalizer = E::demote(total).ln();");
+            let assignment = format!(
+                "{} = ({element} - peak) - normalizer;",
+                output.element(Walk::Nested)
+            );
+            if extent == 1 {
+                self.line(depth, &assignment);
+            } else {
+                self.line(depth, &format!("for index_{axis} in 0..{extent} {{"));
+                self.line(depth + 1, &assignment);
+                self.line(depth, "}");
+            }
+        } else {
+            let target = output.relaid(output.layout().broadcast_along(axis, source));
+            self.line(
+                depth,
+                &format!(
+                    "{} = peak + E::demote(total).ln();",
+                    target.element(Walk::Nested)
+                ),
+            );
+        }
+        self.close(depth);
+        output
+    }
+
+    /// Writes `operand`, shaped `source`, into zeros of `shape` at
+    /// `start` along `axis`, as an array named for node `index`.
+    ///
+    /// The window of the output the operand lands in is a narrowed
+    /// view of it, so one loop nest over the operand's shape fills
+    /// it; everything outside the window keeps the zero the array
+    /// starts with.
+    fn pad(
+        &mut self,
+        index: usize,
+        operand: &Expression,
+        source: &Shape,
+        axis: usize,
+        start: usize,
+        shape: &Shape,
+    ) -> View {
+        let name = format!("value_{index}");
+        let output = View::owned(name.clone(), shape.clone());
+        let window = output.relaid(output.layout().narrow(axis, start, source.axes()[axis]));
+        self.line(
+            0,
+            &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
+        );
+        let depth = self.open(&looped(source));
+        self.line(
+            depth,
+            &format!(
+                "{} = {};",
+                window.element(Walk::Nested),
+                operand.render(Walk::Nested)
+            ),
+        );
+        self.close(depth);
+        output
+    }
+}
+
+/// Returns the `(axis, extent)` pairs of `shape` a loop nest walks:
+/// every axis of extent above one.
+fn looped(shape: &Shape) -> Vec<(usize, usize)> {
+    shape
+        .axes()
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|&(_, extent)| extent > 1)
+        .collect()
 }
 
 /// Returns whether `opcode` computes each element from its operands'
@@ -125,6 +392,17 @@ fn elementwise(opcode: &Opcode) -> bool {
             | Opcode::Maximum
             | Opcode::Step
     )
+}
+
+/// Returns whether `opcode` can compute a deferred operand in
+/// passing: an elementwise operation embeds it in its own loop, a sum
+/// folds it term by term, and a pad stores it element by element.
+fn fuses(opcode: &Opcode) -> bool {
+    elementwise(opcode)
+        || matches!(
+            opcode,
+            Opcode::Sum | Opcode::SumAlong { .. } | Opcode::Pad { .. }
+        )
 }
 
 /// Returns whether `name` can name a Rust function: an ASCII letter
@@ -150,21 +428,30 @@ impl<E: Element> Plan<E> {
     /// when the entry declared several. It is generic over the
     /// element, so the text depends on the plan's structure alone,
     /// and a call allocates nothing: every value it materializes is
-    /// an array on the stack.
+    /// an array on the stack. The one exception is the kernel's own:
+    /// a matrix product whose right operand's rows sit more than
+    /// 4 KiB apart, over a thousand `f32` columns, streams through a
+    /// row of accumulators that
+    /// [`multiply_into`](crate::reference::multiply_into) allocates.
     ///
     /// The text is a reading of the plan, not a second compiler:
     ///
     /// - A layout operation — a broadcast, a permutation, a narrowed
-    ///   window, a reshape — writes no code. The emitter runs the
-    ///   interpreter's own layout algebra and the loops that follow
-    ///   index through the result.
+    ///   window, a reshape, sliding windows — writes no code. The
+    ///   emitter runs the interpreter's own layout algebra and the
+    ///   loops that follow index through the result.
     /// - A chain of elementwise operations writes one loop, applying
     ///   the recorded operations to each element in recorded order
     ///   through the element contract, the same scalar kernels the
     ///   interpreter applies.
     /// - A matrix product is one call of
     ///   [`reference::multiply_into`](crate::reference::multiply_into),
-    ///   the interpreter's own kernel, over the operands' strides.
+    ///   the interpreter's own kernel, over the operands' strides; a
+    ///   batched product is that call once per batch position.
+    /// - A sum folds its terms in the interpreter's order, with one
+    ///   accumulator per output element, and computes elementwise
+    ///   operands in passing. The fused log-sum-exp and log-softmax
+    ///   are the interpreter's formula, spelled per lane.
     ///
     /// Nothing reorders a sum, so the function computes the bits of
     /// [`Network::forward`](crate::Network::forward) — under either
@@ -180,17 +467,19 @@ impl<E: Element> Plan<E> {
     /// allows the style lints, because its formatting is the
     /// emitter's.
     ///
-    /// Every materialized value is a stack array, so a call uses at
-    /// most as much stack as the plan's retain-all volume, which
-    /// [`Plan::describe`] prints in elements; fused chains and
-    /// layout operations materialize nothing and use less. That
-    /// suits the small dense models the function exists for.
+    /// Every materialized value is a stack array, so a call's stack
+    /// use is at most the summed volume of the scheduled nodes, and
+    /// less wherever a chain fuses or a layout operation writes
+    /// nothing. That suits the small models the function exists for,
+    /// and is the limit on larger ones.
     ///
     /// # Errors
     /// [`EmitError::Unsupported`] names the first scheduled operation
-    /// this emission does not lower yet. Sources, the elementwise
-    /// operations, the layout operations, and rank-2 matrix products
-    /// lower; reductions, windows, and lookups do not.
+    /// this emission does not lower yet. Everything a dense,
+    /// convolutional, or attention network evaluates lowers, and so
+    /// does a dense network's loss with its recorded gradient. Three
+    /// operations do not: `Fold`, which is the adjoint of sliding
+    /// windows, and the lookups `Gather` and `Scatter`.
     ///
     /// # Panics
     /// Panics if `name` is not an ASCII Rust identifier.
@@ -209,7 +498,7 @@ impl<E: Element> Plan<E> {
         let mut readers = vec![0usize; self.len()];
         let mut deferrable = vec![true; self.len()];
         for node in self.nodes() {
-            let fuses = elementwise(node.opcode());
+            let fuses = fuses(node.opcode());
             for operand in node.operands() {
                 let index = operand.id.index();
                 readers[index] += 1;
@@ -330,52 +619,59 @@ impl<E: Element> Plan<E> {
                     }
                 }
                 Opcode::MatMul => {
-                    if shape.rank() != 2 {
-                        return Err(unsupported());
-                    }
                     let left = emitter.operand_view(&node, 0).clone();
                     let right = emitter.operand_view(&node, 1).clone();
-                    let (rows, columns) = (shape.axes()[0], shape.axes()[1]);
-                    let inner = left.layout().shape().axes()[1];
-                    let product = format!("value_{index}");
-                    let (left_strides, right_strides) =
-                        (left.layout().strides(), right.layout().strides());
-                    emitter.line(0, &format!("let mut {product} = [E::zero(); {volume}];"));
-                    emitter.line(0, "topos::reference::multiply_into(");
-                    emitter.line(1, "&topos::GemmTask::new(");
-                    emitter.line(
-                        2,
-                        &format!(
-                            "{}, [{}, {}],",
-                            left.slice(),
-                            left_strides[0],
-                            left_strides[1]
-                        ),
-                    );
-                    emitter.line(
-                        2,
-                        &format!(
-                            "{}, [{}, {}],",
-                            right.slice(),
-                            right_strides[0],
-                            right_strides[1]
-                        ),
-                    );
-                    emitter.line(2, &format!("{rows}, {inner}, {columns},"));
-                    emitter.line(1, "),");
-                    emitter.line(1, &format!("&mut {product},"));
-                    emitter.line(0, ");");
-                    Expression::Read(View::owned(product, shape.clone()))
+                    Expression::Read(emitter.multiply(index, &left, &right, shape))
                 }
-                Opcode::Sum
-                | Opcode::SumAlong { .. }
-                | Opcode::Pad { .. }
-                | Opcode::Unfold { .. }
-                | Opcode::Fold { .. }
-                | Opcode::Gather
-                | Opcode::Scatter
-                | Opcode::LogSoftmax { .. }
-                | Opcode::LogSumExp { .. } => return Err(unsupported()),
+                Opcode::Sum => {
+                    let operand_index = node.operands()[0].id.index();
+                    let source = self.shapes()[operand_index].clone();
+                    // A sum folds in logical order with one
+                    // accumulator, which a flat loop spells directly.
+                    // An operand read through strides is first laid
+                    // out in that order, and later readers share the
+                    // copy.
+                    if emitter.operand(&node, 0).walk() != Walk::Flat {
+                        let strided = emitter.operand(&node, 0).clone();
+                        let copied = emitter.materialize(operand_index, &strided, &source);
+                        emitter.values[operand_index] = Some(Expression::Read(copied));
+                    }
+                    let operand = emitter.operand(&node, 0).clone();
+                    Expression::Read(emitter.sum(index, &operand, &source))
+                }
+                Opcode::SumAlong { axis } => {
+                    let operand_index = node.operands()[0].id.index();
+                    let source = self.shapes()[operand_index].clone();
+                    let operand = emitter.operand(&node, 0).clone();
+                    Expression::Read(emitter.sum_along(index, &operand, &source, *axis, shape))
+                }
+                Opcode::Unfold {
+                    axis,
+                    size,
+                    step,
+                    dilation,
+                } => {
+                    let view = emitter.operand_view(&node, 0);
+                    Expression::Read(
+                        view.relaid(view.layout().unfold(*axis, *size, *step, *dilation)),
+                    )
+                }
+                Opcode::Pad { axis, start, .. } => {
+                    let operand_index = node.operands()[0].id.index();
+                    let source = self.shapes()[operand_index].clone();
+                    let operand = emitter.operand(&node, 0).clone();
+                    Expression::Read(emitter.pad(index, &operand, &source, *axis, *start, shape))
+                }
+                Opcode::LogSumExp { axis } | Opcode::LogSoftmax { axis } => {
+                    let operand_index = node.operands()[0].id.index();
+                    let source = self.shapes()[operand_index].clone();
+                    let operand = emitter.operand_view(&node, 0).clone();
+                    let normalized = matches!(node.opcode(), Opcode::LogSoftmax { .. });
+                    Expression::Read(
+                        emitter.log_sum_exp(index, &operand, &source, *axis, shape, normalized),
+                    )
+                }
+                Opcode::Fold { .. } | Opcode::Gather | Opcode::Scatter => return Err(unsupported()),
             };
 
             let settled = if expression.as_view().is_none() && !emitter.deferrable[index] {

@@ -192,3 +192,78 @@ fn relaying_keeps_the_buffer_and_the_ownership() {
     assert_eq!(relaid.owned, None);
     assert_eq!(relaid.slice(), "a");
 }
+
+#[test]
+fn the_first_walk_renders_the_offset_alone() {
+    assert_eq!(borrowed(contiguous([2, 3])).element(Walk::First), "a[0]");
+    let permuted_window = borrowed(contiguous([4, 3]).narrow(0, 1, 2).permute(&[1, 0]));
+    assert_eq!(permuted_window.element(Walk::First), "a[3]");
+}
+
+#[test]
+fn a_seed_walk_drops_only_the_named_axis() {
+    // Shaped `[2, 3, 4]` with strides `[12, 4, 1]`.
+    let view = borrowed(contiguous([2, 3, 4]));
+    assert_eq!(view.element(Walk::Seed(0)), "a[index_1 * 4 + index_2]");
+    assert_eq!(view.element(Walk::Seed(1)), "a[index_0 * 12 + index_2]");
+    assert_eq!(view.element(Walk::Seed(2)), "a[index_0 * 12 + index_1 * 4]");
+}
+
+#[test]
+fn a_seed_walk_keeps_the_offset() {
+    // Rows 1 and 2 of a `[4, 3]` buffer start at offset 3.
+    let view = borrowed(contiguous([4, 3]).narrow(0, 1, 2));
+    assert_eq!(view.element(Walk::Seed(0)), "a[3 + index_1]");
+    assert_eq!(view.element(Walk::Seed(1)), "a[3 + index_0 * 3]");
+}
+
+#[test]
+fn a_seed_walk_over_a_single_axis_renders_the_offset() {
+    assert_eq!(borrowed(contiguous([5])).element(Walk::Seed(0)), "a[0]");
+    assert_eq!(
+        borrowed(contiguous([5]).narrow(0, 2, 3)).element(Walk::Seed(0)),
+        "a[2]"
+    );
+}
+
+#[test]
+fn the_position_is_the_element_without_the_buffer() {
+    let view = borrowed(contiguous([4, 3]).narrow(0, 1, 2));
+    for walk in [Walk::First, Walk::Flat, Walk::Nested, Walk::Seed(1)] {
+        assert_eq!(view.element(walk), format!("a[{}]", view.position(walk)));
+    }
+    assert_eq!(view.position(Walk::Flat), "3 + index");
+    assert_eq!(view.position(Walk::Nested), "3 + index_0 * 3 + index_1");
+}
+
+#[test]
+fn a_slice_from_position_zero_is_the_plain_slice() {
+    // The first matrix of a `[2, 3, 4]` buffer, narrowed to its first
+    // element: every axis has extent one, so every walk reads `0`.
+    let corner = contiguous([2, 3, 4])
+        .narrow(0, 0, 1)
+        .narrow(1, 0, 1)
+        .narrow(2, 0, 1);
+    assert_eq!(borrowed(corner.clone()).slice_from(Walk::Nested), "a");
+    let owned = View::owned("value_1".to_string(), Shape::new([2, 3, 4]));
+    assert_eq!(owned.relaid(corner).slice_from(Walk::Nested), "&value_1");
+    assert_eq!(owned.slice_from(Walk::First), "&value_1");
+    assert_eq!(borrowed(contiguous([2, 3])).slice_from(Walk::First), "a");
+}
+
+#[test]
+fn a_slice_from_a_nonzero_position_starts_there() {
+    // The first element of each `[3, 4]` matrix of a `[2, 3, 4]` buffer.
+    let corner = contiguous([2, 3, 4]).narrow(1, 0, 1).narrow(2, 0, 1);
+    assert_eq!(
+        borrowed(corner.clone()).slice_from(Walk::Nested),
+        "&a[index_0 * 12..]"
+    );
+    let owned = View::owned("value_1".to_string(), Shape::new([2, 3, 4]));
+    assert_eq!(
+        owned.relaid(corner).slice_from(Walk::Nested),
+        "&value_1[index_0 * 12..]"
+    );
+    let tail = borrowed(contiguous([10]).narrow(0, 7, 3));
+    assert_eq!(tail.slice_from(Walk::First), "&a[7..]");
+}

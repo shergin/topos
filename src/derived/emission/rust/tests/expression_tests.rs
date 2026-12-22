@@ -217,3 +217,35 @@ fn only_a_read_is_a_view() {
             .is_none()
     );
 }
+
+#[test]
+fn a_receiver_leaves_a_read_bare() {
+    assert_eq!(read("a").receiver(Walk::Flat), "a[index]");
+}
+
+#[test]
+fn a_receiver_leaves_a_method_call_bare() {
+    let tanh = unary(Unary::Map(MapOperation::Tanh), read("a"));
+    assert_eq!(tanh.receiver(Walk::Flat), "a[index].tanh()");
+    let power = binary(Binary::Powf, read("a"), read("b"));
+    assert_eq!(power.receiver(Walk::Flat), "a[index].powf(b[index])");
+}
+
+#[test]
+fn a_receiver_groups_an_infix() {
+    let product = binary(Binary::Mul, read("a"), read("b"));
+    assert_eq!(product.receiver(Walk::Flat), "(a[index] * b[index])");
+}
+
+#[test]
+fn a_receiver_groups_a_negation() {
+    let negation = unary(Unary::Neg, read("a"));
+    assert_eq!(negation.receiver(Walk::Flat), "(-a[index])");
+}
+
+#[test]
+fn a_receiver_renders_under_the_walk_it_is_given() {
+    let sum = binary(Binary::Add, strided("a"), read("b"));
+    assert_eq!(sum.receiver(Walk::First), "(a[0] + b[0])");
+    assert_eq!(sum.receiver(Walk::Seed(1)), "(a[index_0] + b[index_0])");
+}

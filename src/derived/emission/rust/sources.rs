@@ -15,8 +15,8 @@ assert_impl_all!(Sources<f64>: Send, Sync);
 /// [`Parameters`] per call and reads tensors of any storage through
 /// them; a function written by [`Plan::emit_rust`] reads plain slices
 /// instead, so it takes the same state in this form. Packing is the
-/// one step that validates and allocates; a run over the block does
-/// neither.
+/// step that checks the parameters and allocates; a run reads the
+/// block as it stands.
 ///
 /// The block is a snapshot. The parameters stay the caller's, and
 /// after a step that changes them the plan packs again; the previous
