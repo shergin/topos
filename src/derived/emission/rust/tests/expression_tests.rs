@@ -1,0 +1,219 @@
+use crate::payload::Layout;
+use crate::{MapOperation, Shape};
+
+use super::super::view::{View, Walk};
+use super::{Binary, Expression, Unary};
+
+/// Returns a read of a contiguous rank-1 buffer named `name`.
+fn read(name: &str) -> Expression {
+    Expression::Read(View::borrowed(
+        name.to_string(),
+        Layout::contiguous(Shape::new([4])),
+    ))
+}
+
+/// Returns a read of a permuted `[2, 3]` buffer named `name`.
+fn strided(name: &str) -> Expression {
+    let layout = Layout::contiguous(Shape::new([3, 2])).permute(&[1, 0]);
+    Expression::Read(View::borrowed(name.to_string(), layout))
+}
+
+fn unary(operation: Unary, operand: Expression) -> Expression {
+    Expression::Unary(operation, Box::new(operand))
+}
+
+fn binary(operation: Binary, left: Expression, right: Expression) -> Expression {
+    Expression::Binary(operation, Box::new(left), Box::new(right))
+}
+
+/// Returns the method the emitter is expected to call for `operation`.
+///
+/// The match is exhaustive, so a new map operation fails to compile
+/// here until its spelling is pinned.
+fn method(operation: MapOperation) -> &'static str {
+    match operation {
+        MapOperation::Exp => "exp",
+        MapOperation::Ln => "ln",
+        MapOperation::Sqrt => "sqrt",
+        MapOperation::Tanh => "tanh",
+        MapOperation::Sin => "sin",
+        MapOperation::Cos => "cos",
+        MapOperation::Log1p => "log1p",
+        MapOperation::Expm1 => "expm1",
+        MapOperation::Erf => "erf",
+        MapOperation::ErfDerivative => "erf_derivative",
+    }
+}
+
+#[test]
+fn a_read_renders_as_its_element() {
+    assert_eq!(read("a").render(Walk::Flat), "a[index]");
+}
+
+#[test]
+fn an_infix_left_operand_is_parenthesized() {
+    let sum = binary(Binary::Add, read("a"), read("b"));
+    let product = binary(Binary::Mul, sum, read("c"));
+    assert_eq!(
+        product.render(Walk::Flat),
+        "(a[index] + b[index]) * c[index]"
+    );
+}
+
+#[test]
+fn an_infix_right_operand_is_parenthesized() {
+    let quotient = binary(Binary::Div, read("b"), read("c"));
+    let difference = binary(Binary::Sub, read("a"), quotient);
+    assert_eq!(
+        difference.render(Walk::Flat),
+        "a[index] - (b[index] / c[index])"
+    );
+}
+
+#[test]
+fn reads_and_method_calls_are_not_parenthesized() {
+    let tanh = unary(Unary::Map(MapOperation::Tanh), read("b"));
+    let sum = binary(Binary::Add, read("a"), tanh);
+    assert_eq!(sum.render(Walk::Flat), "a[index] + b[index].tanh()");
+}
+
+#[test]
+fn a_negated_operand_is_parenthesized_in_an_infix() {
+    let negation = unary(Unary::Neg, read("a"));
+    let sum = binary(Binary::Add, negation, read("b"));
+    assert_eq!(sum.render(Walk::Flat), "(-a[index]) + b[index]");
+}
+
+#[test]
+fn negation_prefixes_a_read() {
+    assert_eq!(unary(Unary::Neg, read("a")).render(Walk::Flat), "-a[index]");
+}
+
+#[test]
+fn negation_groups_an_infix() {
+    let sum = binary(Binary::Add, read("a"), read("b"));
+    assert_eq!(
+        unary(Unary::Neg, sum).render(Walk::Flat),
+        "-(a[index] + b[index])"
+    );
+}
+
+#[test]
+fn a_negated_receiver_is_grouped() {
+    let negation = unary(Unary::Neg, read("a"));
+    let tanh = unary(Unary::Map(MapOperation::Tanh), negation);
+    assert_eq!(tanh.render(Walk::Flat), "(-a[index]).tanh()");
+}
+
+#[test]
+fn negation_of_a_method_call_needs_no_parentheses() {
+    let tanh = unary(Unary::Map(MapOperation::Tanh), read("a"));
+    assert_eq!(
+        unary(Unary::Neg, tanh).render(Walk::Flat),
+        "-a[index].tanh()"
+    );
+}
+
+#[test]
+fn every_map_operation_renders_its_method() {
+    let operations = [
+        MapOperation::Exp,
+        MapOperation::Ln,
+        MapOperation::Sqrt,
+        MapOperation::Tanh,
+        MapOperation::Sin,
+        MapOperation::Cos,
+        MapOperation::Log1p,
+        MapOperation::Expm1,
+        MapOperation::Erf,
+        MapOperation::ErfDerivative,
+    ];
+    for operation in operations {
+        let rendered = unary(Unary::Map(operation), read("a")).render(Walk::Flat);
+        assert_eq!(rendered, format!("a[index].{}()", method(operation)));
+    }
+}
+
+#[test]
+fn a_method_receiver_that_is_infix_is_grouped() {
+    let sum = binary(Binary::Add, read("a"), read("b"));
+    let exp = unary(Unary::Map(MapOperation::Exp), sum);
+    assert_eq!(exp.render(Walk::Flat), "(a[index] + b[index]).exp()");
+}
+
+#[test]
+fn powf_takes_its_exponent_by_value_and_ungrouped() {
+    let exponent = binary(Binary::Add, read("b"), read("c"));
+    let power = binary(Binary::Powf, read("a"), exponent);
+    assert_eq!(
+        power.render(Walk::Flat),
+        "a[index].powf(b[index] + c[index])"
+    );
+}
+
+#[test]
+fn powf_groups_an_infix_base() {
+    let base = binary(Binary::Add, read("a"), read("b"));
+    let power = binary(Binary::Powf, base, read("c"));
+    assert_eq!(
+        power.render(Walk::Flat),
+        "(a[index] + b[index]).powf(c[index])"
+    );
+}
+
+#[test]
+fn maximum_takes_its_operand_by_reference_and_grouped() {
+    let other = binary(Binary::Add, read("b"), read("c"));
+    let maximum = binary(Binary::Maximum, read("a"), other);
+    assert_eq!(
+        maximum.render(Walk::Flat),
+        "a[index].maximum(&(b[index] + c[index]))"
+    );
+}
+
+#[test]
+fn step_takes_its_threshold_by_reference() {
+    let step = binary(Binary::Step, read("a"), read("b"));
+    assert_eq!(step.render(Walk::Flat), "a[index].step(&b[index])");
+}
+
+#[test]
+fn a_nested_walk_reaches_every_read() {
+    let sum = binary(Binary::Add, strided("a"), strided("b"));
+    assert_eq!(
+        sum.render(Walk::Nested),
+        "a[index_0 + index_1 * 2] + b[index_0 + index_1 * 2]"
+    );
+}
+
+#[test]
+fn the_walk_is_flat_when_every_view_walks_flat() {
+    let sum = binary(Binary::Add, read("a"), read("b"));
+    let tanh = unary(Unary::Map(MapOperation::Tanh), sum);
+    assert_eq!(tanh.walk(), Walk::Flat);
+}
+
+#[test]
+fn the_walk_is_nested_as_soon_as_one_view_is_strided() {
+    let sum = binary(Binary::Add, read("a"), strided("b"));
+    assert_eq!(sum.walk(), Walk::Nested);
+    let negation = unary(Unary::Neg, strided("a"));
+    assert_eq!(negation.walk(), Walk::Nested);
+    let deep = binary(
+        Binary::Mul,
+        read("a"),
+        unary(Unary::Neg, binary(Binary::Sub, read("b"), strided("c"))),
+    );
+    assert_eq!(deep.walk(), Walk::Nested);
+}
+
+#[test]
+fn only_a_read_is_a_view() {
+    assert!(read("a").as_view().is_some());
+    assert!(unary(Unary::Neg, read("a")).as_view().is_none());
+    assert!(
+        binary(Binary::Add, read("a"), read("b"))
+            .as_view()
+            .is_none()
+    );
+}

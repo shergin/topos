@@ -1,0 +1,29 @@
+//! Rust emission: writing a compiled plan down as a Rust function for
+//! the compiler that is already building the caller's crate.
+//!
+//! A [`Plan`](crate::Plan) is a closed, pure, statically shaped
+//! function with all of its state outside it, and
+//! [`Plan::emit_rust`](crate::Plan::emit_rust) writes exactly that
+//! function: the schedule as straight-line code over fixed-size
+//! arrays. The run it replaces interprets the same schedule node by
+//! node, allocating a tensor per value; the emitted function has no
+//! schedule left to interpret and nothing to allocate.
+//!
+//! Emission adds no kernels of its own. A matrix product is a call of
+//! the reference kernel the interpreter runs, elementwise arithmetic
+//! goes through the element contract, and the layout operations are
+//! carried out while writing, by the interpreter's own layout
+//! algebra, so they cost the function nothing. The interpreter stays
+//! the semantic oracle, and here conformance is bitwise.
+//!
+//! State crosses into the function as [`Sources`]: the plan's
+//! parameters and leaves packed into one block, stamped with the
+//! plan's [`Fingerprint`](crate::Fingerprint) so that a function and
+//! a block from different plans refuse each other.
+
+mod expression;
+mod function;
+mod sources;
+mod view;
+
+pub use sources::Sources;

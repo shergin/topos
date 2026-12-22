@@ -18,6 +18,7 @@ pub use differentiable::Differentiable;
 pub use element::Element;
 pub use elementary::{Elementary, MapOperation};
 pub use gemm::GemmTask;
+pub(crate) use layout::Layout;
 pub use normalized::{BatchNormTask, Normalized};
 pub use recordable::Recordable;
 pub use shape::Shape;

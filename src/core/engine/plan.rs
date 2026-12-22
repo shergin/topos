@@ -435,6 +435,21 @@ impl<E: Element> Plan<E> {
         &self.home
     }
 
+    /// Panics unless `parameters` was born from this plan's network
+    /// and reaches every parameter slot the plan draws on: the
+    /// kinship check of everything that reads state through a plan.
+    pub(crate) fn assert_covered(&self, parameters: &Parameters<E>) {
+        assert!(
+            parameters.origin() == self.origin,
+            "parameters belong to a different network"
+        );
+        assert!(
+            parameters.len() >= self.parameter_slots,
+            "parameters do not cover the plan's parameter slots; \
+             carry them across a reopen with `Parameters::carried`"
+        );
+    }
+
     /// Simulates a run's live volume under `releases`, returning the
     /// peak and where it occurs, plus the retain-all total.
     fn live_story(&self, releases: &[SmallVec<[usize; 2]>]) -> (usize, usize, usize) {
@@ -621,15 +636,7 @@ impl<E: Element> Plan<E> {
         parameters: &Parameters<E>,
         feeds: impl IntoIterator<Item = (Symbol, Tensor<E>)>,
     ) -> Run<E> {
-        assert!(
-            parameters.origin() == self.origin,
-            "parameters belong to a different network"
-        );
-        assert!(
-            parameters.len() >= self.parameter_slots,
-            "parameters do not cover the plan's parameter slots; \
-             carry them across a reopen with `Parameters::carried`"
-        );
+        self.assert_covered(parameters);
         // The plan's numerics posture holds for the whole run: the
         // backend chain consults it per task, and `Exact` makes every
         // entry decline. The guard restores the previous posture on

@@ -147,6 +147,18 @@ impl Layout {
         }
     }
 
+    /// Returns the layout of this payload's first element spread across
+    /// `shape`: every stride zero, so every index addresses that one
+    /// element. It is how a single value reads as a view of any shape.
+    pub(crate) fn broadcast(&self, shape: Shape) -> Self {
+        let strides = std::iter::repeat_n(0, shape.rank()).collect();
+        Self {
+            shape,
+            strides,
+            offset: self.offset,
+        }
+    }
+
     /// Returns the width of the buffer window this layout addresses: one
     /// past the distance from its first to its last logical element.
     ///

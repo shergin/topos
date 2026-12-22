@@ -30,9 +30,10 @@ use super::builder::{
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum EmitError {
-    /// A node's operation has no StableHLO lowering; reserved for
-    /// future operations, since every current operation lowers.
-    #[error("node {node} records {operation}, which has no StableHLO lowering yet")]
+    /// A node's operation has no lowering in the emission asked for.
+    /// Every current operation lowers to StableHLO; Rust emission
+    /// lowers the dense subset it documents.
+    #[error("node {node} records {operation}, which this emission does not lower yet")]
     Unsupported {
         /// The node's plan index.
         node: usize,

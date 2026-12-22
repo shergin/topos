@@ -1,18 +1,28 @@
-//! StableHLO emission: writing a compiled plan down as interchange text
-//! for the XLA world.
+//! Emission: writing a compiled plan down as text for another
+//! compiler.
 //!
 //! A [`Plan`](crate::Plan) is already a closed, pure, statically shaped
-//! tensor function — exactly the input industrial compilers such as XLA
-//! and IREE schedule best — so topos does not grow a code generator:
-//! [`Plan::emit_stablehlo`](crate::Plan::emit_stablehlo) serializes the
-//! plan into the StableHLO dialect's textual form and any toolchain
-//! outside the crate takes it from there. The tape stays the observable
-//! spec and the interpreter stays the semantic oracle the emitted
-//! module is checked against; emission is a plan consumer, a sibling of
-//! `describe`.
+//! tensor function, so topos does not grow a code generator of its
+//! own. It writes the plan in a language something else compiles, and
+//! there are two:
+//!
+//! - [`Plan::emit_stablehlo`](crate::Plan::emit_stablehlo) serializes
+//!   the plan into the StableHLO dialect's textual form, for the
+//!   industrial compilers of the XLA world. Conformance across that
+//!   boundary is an envelope, because the target may reassociate.
+//! - [`Plan::emit_rust`](crate::Plan::emit_rust) writes the plan as a
+//!   Rust function over the crate's own reference kernels, for the
+//!   compiler already building the caller's crate. Conformance there
+//!   is bitwise.
+//!
+//! In both the tape stays the observable spec and the interpreter
+//! stays the semantic oracle the emitted text is checked against;
+//! emission is a plan consumer, a sibling of `describe`.
 
 mod builder;
 mod lower;
+mod rust;
 
 pub use builder::Emittable;
 pub use lower::EmitError;
+pub use rust::Sources;

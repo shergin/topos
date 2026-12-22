@@ -1,0 +1,473 @@
+//! The run half of the Rust emission suite: the functions checked in
+//! under `tests/emitted/` are compiled into this target and must
+//! return, bit for bit, what `Network::forward` computes for the same
+//! sources and inputs.
+//!
+//! Every case runs over several input vectors, among them one seeded
+//! with infinities, NaNs, and signed zeros, and over two parameter
+//! sets: the recorded initials and a remapped copy, so a function
+//! that read the initials instead of its sources would differ. Cases
+//! run in `f64` and in `f32`, because one emitted text serves both.
+//!
+//! The target also installs a counting global allocator, which is
+//! what lets it prove that a call allocates nothing.
+
+#[path = "emit_rust/cases.rs"]
+mod cases;
+
+/// The checked-in functions, kept in a module of their own so their
+/// names cannot clash with the tests'.
+mod emitted {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/mlp_relu.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/mlp_tanh_batch.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/elementwise.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/views.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/inputs_only.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/scalars.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/wide.rs"
+    ));
+}
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::array;
+use std::cell::Cell;
+use std::hint::black_box;
+
+use topos::{Parameters, Tensor};
+
+use cases::{Case, Literal};
+
+/// An element whose results are compared by their bits.
+trait Bits: Literal + Copy {
+    /// Returns the element's bit pattern, widened to 64 bits.
+    fn bits(self) -> u64;
+}
+
+impl Bits for f32 {
+    fn bits(self) -> u64 {
+        u64::from(self.to_bits())
+    }
+}
+
+impl Bits for f64 {
+    fn bits(self) -> u64 {
+        self.to_bits()
+    }
+}
+
+/// How many input vectors every case runs over; the last one carries
+/// the special values.
+const FEEDS: usize = 4;
+
+/// Returns input vector `feed` for the input at `position`.
+///
+/// The values are a deterministic ramp over zero and both signs, so
+/// `ln`, `sqrt`, `powf`, and division already meet zeros and
+/// negatives. The last feed also overwrites a few positions with
+/// infinities, a NaN, and signed zeros.
+fn feed<E: Literal, const VOLUME: usize>(feed: usize, position: usize) -> [E; VOLUME] {
+    let mut values = array::from_fn(|index| {
+        let residue = (index * 53 + feed * 7 + position * 13) % 31;
+        E::from((residue as f32 - 15.0) / 8.0)
+    });
+    if feed == FEEDS - 1 {
+        let specials = [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -0.0, 0.0];
+        for (offset, special) in specials.into_iter().enumerate() {
+            let index = (offset * 5 + position) % VOLUME;
+            values[index] = E::from(special);
+        }
+    }
+    values
+}
+
+/// Returns the parameter sets every case runs over: the recorded
+/// initials, and every tensor reversed and rescaled.
+fn parameter_sets<E: Literal>(case: &Case<E>) -> Vec<Parameters<E>> {
+    let initials = case.network.parameters();
+    let remapped = initials.map(|tensor| {
+        let elements: Vec<E> = tensor
+            .to_vec()
+            .into_iter()
+            .rev()
+            .map(|value| E::from(0.0625) - value * E::from(0.75))
+            .collect();
+        Tensor::new(tensor.shape(), elements)
+    });
+    vec![initials, remapped]
+}
+
+/// Asserts that `returned`, the arrays an emitted function returned
+/// for `feeds`, hold exactly the bits `Network::forward` computes for
+/// the case's results under `parameters`.
+fn assert_conforms<E: Bits>(
+    subject: &str,
+    case: &Case<E>,
+    parameters: &Parameters<E>,
+    feeds: &[&[E]],
+    returned: &[&[E]],
+) {
+    let network = &case.network;
+    let run = network.forward(
+        parameters,
+        case.inputs.iter().zip(feeds).map(|(&symbol, feed)| {
+            (
+                symbol,
+                Tensor::new(network.node(symbol).shape(), feed.to_vec()),
+            )
+        }),
+    );
+    let results = case.results();
+    assert_eq!(results.len(), returned.len(), "{subject}: result count");
+    for (position, (&symbol, actual)) in results.iter().zip(returned).enumerate() {
+        let expected = run.of(symbol).to_vec();
+        assert_eq!(
+            expected.len(),
+            actual.len(),
+            "{subject}: result {position} has the wrong volume"
+        );
+        for (index, (expected, actual)) in expected.iter().zip(actual.iter()).enumerate() {
+            assert_eq!(
+                expected.bits(),
+                actual.bits(),
+                "{subject}: result {position} element {index} is {actual:?}, \
+                 the interpreter computes {expected:?}"
+            );
+        }
+    }
+}
+
+/// Runs `call` over every parameter set and every feed of `case`, and
+/// asserts each call conforms.
+///
+/// `call` receives the packed sources and the feed index, and returns
+/// the inputs it passed and the arrays the function returned.
+fn assert_case_conforms<E: Bits>(
+    subject: &str,
+    case: &Case<E>,
+    mut call: impl FnMut(&topos::Sources<E>, usize) -> (Vec<Vec<E>>, Vec<Vec<E>>),
+) {
+    let plan = case.plan();
+    for (set, parameters) in parameter_sets(case).iter().enumerate() {
+        let sources = plan.sources(parameters);
+        for feed in 0..FEEDS {
+            let (inputs, returned) = call(&sources, feed);
+            let inputs: Vec<&[E]> = inputs.iter().map(Vec::as_slice).collect();
+            let returned: Vec<&[E]> = returned.iter().map(Vec::as_slice).collect();
+            let subject = format!("{subject}, parameter set {set}, feed {feed}");
+            assert_conforms(&subject, case, parameters, &inputs, &returned);
+        }
+    }
+}
+
+fn mlp_relu_conforms<E: Bits>() {
+    let case = cases::mlp_relu::<E>();
+    assert_case_conforms("mlp_relu", &case, |sources, feed| {
+        let input = self::feed::<E, 32>(feed, 0);
+        let output = emitted::mlp_relu(sources, &input);
+        (vec![input.to_vec()], vec![output.to_vec()])
+    });
+}
+
+fn mlp_tanh_batch_conforms<E: Bits>() {
+    let case = cases::mlp_tanh_batch::<E>();
+    assert_case_conforms("mlp_tanh_batch", &case, |sources, feed| {
+        let input = self::feed::<E, 32>(feed, 0);
+        let (output, hidden) = emitted::mlp_tanh_batch(sources, &input);
+        (vec![input.to_vec()], vec![output.to_vec(), hidden.to_vec()])
+    });
+}
+
+fn elementwise_conforms<E: Bits>() {
+    let case = cases::elementwise::<E>();
+    assert_case_conforms("elementwise", &case, |sources, feed| {
+        let left = self::feed::<E, 12>(feed, 0);
+        let right = self::feed::<E, 12>(feed, 1);
+        let (combined, logarithmic, power, quotient) = emitted::elementwise(sources, &left, &right);
+        let returned = vec![
+            combined.to_vec(),
+            logarithmic.to_vec(),
+            power.to_vec(),
+            quotient.to_vec(),
+        ];
+        (vec![left.to_vec(), right.to_vec()], returned)
+    });
+}
+
+fn views_conforms<E: Bits>() {
+    let case = cases::views::<E>();
+    assert_case_conforms("views", &case, |sources, feed| {
+        let input = self::feed::<E, 12>(feed, 0);
+        let (folded, blended, sliced, flat, gated, transposed, prefix, echoed, weights) =
+            emitted::views(sources, &input);
+        let returned = vec![
+            folded.to_vec(),
+            blended.to_vec(),
+            sliced.to_vec(),
+            flat.to_vec(),
+            gated.to_vec(),
+            transposed.to_vec(),
+            prefix.to_vec(),
+            echoed.to_vec(),
+            weights.to_vec(),
+        ];
+        (vec![input.to_vec()], returned)
+    });
+}
+
+fn inputs_only_conforms<E: Bits>() {
+    let case = cases::inputs_only::<E>();
+    assert_case_conforms("inputs_only", &case, |sources, feed| {
+        let left = self::feed::<E, 6>(feed, 0);
+        let right = self::feed::<E, 6>(feed, 1);
+        let (product, difference) = emitted::inputs_only(sources, &left, &right);
+        (
+            vec![left.to_vec(), right.to_vec()],
+            vec![product.to_vec(), difference.to_vec()],
+        )
+    });
+}
+
+fn scalars_conforms<E: Bits>() {
+    let case = cases::scalars::<E>();
+    assert_case_conforms("scalars", &case, |sources, feed| {
+        let input = self::feed::<E, 1>(feed, 0);
+        let target = self::feed::<E, 1>(feed, 1);
+        let (squashed, residual) = emitted::scalars(sources, &input, &target);
+        (
+            vec![input.to_vec(), target.to_vec()],
+            vec![squashed.to_vec(), residual.to_vec()],
+        )
+    });
+}
+
+fn wide_conforms<E: Bits>() {
+    let case = cases::wide::<E>();
+    assert_case_conforms("wide", &case, |sources, feed| {
+        let input = self::feed::<E, 60>(feed, 0);
+        let output = emitted::wide(sources, &input);
+        (vec![input.to_vec()], vec![output.to_vec()])
+    });
+}
+
+#[test]
+fn mlp_relu_conforms_in_f64() {
+    mlp_relu_conforms::<f64>();
+}
+
+#[test]
+fn mlp_relu_conforms_in_f32() {
+    mlp_relu_conforms::<f32>();
+}
+
+#[test]
+fn mlp_tanh_batch_conforms_in_f64() {
+    mlp_tanh_batch_conforms::<f64>();
+}
+
+#[test]
+fn mlp_tanh_batch_conforms_in_f32() {
+    mlp_tanh_batch_conforms::<f32>();
+}
+
+#[test]
+fn elementwise_conforms_in_f64() {
+    elementwise_conforms::<f64>();
+}
+
+#[test]
+fn elementwise_conforms_in_f32() {
+    elementwise_conforms::<f32>();
+}
+
+#[test]
+fn views_conform_in_f64() {
+    views_conforms::<f64>();
+}
+
+#[test]
+fn views_conform_in_f32() {
+    views_conforms::<f32>();
+}
+
+#[test]
+fn inputs_only_conforms_in_f64() {
+    inputs_only_conforms::<f64>();
+}
+
+#[test]
+fn inputs_only_conforms_in_f32() {
+    inputs_only_conforms::<f32>();
+}
+
+#[test]
+fn scalars_conform_in_f64() {
+    scalars_conforms::<f64>();
+}
+
+#[test]
+fn scalars_conform_in_f32() {
+    scalars_conforms::<f32>();
+}
+
+#[test]
+fn wide_conforms_in_f64() {
+    wide_conforms::<f64>();
+}
+
+#[test]
+fn wide_conforms_in_f32() {
+    wide_conforms::<f32>();
+}
+
+#[test]
+#[should_panic(expected = "emit it again from the current plan")]
+fn sources_of_another_structure_are_refused() {
+    let other = cases::scalars::<f64>();
+    let sources = other.plan().sources(&other.network.parameters());
+    let input = feed::<f64, 32>(0, 0);
+    let _ = emitted::mlp_relu(&sources, &input);
+}
+
+#[test]
+fn sources_from_a_second_recording_are_accepted() {
+    let first = cases::wide::<f64>();
+    let second = cases::wide::<f64>();
+    let plan = second.plan();
+    assert_eq!(first.plan().fingerprint(), plan.fingerprint());
+    let parameters = &parameter_sets(&second)[1];
+    let sources = plan.sources(parameters);
+    let input = feed::<f64, 60>(1, 0);
+    let output = emitted::wide(&sources, &input);
+    let first_parameters = &parameter_sets(&first)[1];
+    assert_conforms(
+        "wide, packed from a second recording",
+        &first,
+        first_parameters,
+        &[&input],
+        &[&output],
+    );
+}
+
+#[test]
+fn calls_are_pure_and_reentrant() {
+    let case = cases::mlp_tanh_batch::<f64>();
+    let sources = case.plan().sources(&case.network.parameters());
+    let first = feed::<f64, 32>(0, 0);
+    let second = feed::<f64, 32>(1, 0);
+    let bits = |(output, hidden): ([f64; 12], [f64; 64])| -> Vec<u64> {
+        output
+            .iter()
+            .chain(&hidden)
+            .map(|value| value.to_bits())
+            .collect()
+    };
+    let once = bits(emitted::mlp_tanh_batch(&sources, &first));
+    let again = bits(emitted::mlp_tanh_batch(&sources, &first));
+    assert_eq!(once, again, "a second call with the same arguments differs");
+    let other = bits(emitted::mlp_tanh_batch(&sources, &second));
+    assert_ne!(once, other, "the two inputs are meant to differ");
+    let after = bits(emitted::mlp_tanh_batch(&sources, &first));
+    assert_eq!(
+        once, after,
+        "a call with another input disturbed the next one"
+    );
+    let other_again = bits(emitted::mlp_tanh_batch(&sources, &second));
+    assert_eq!(other, other_again);
+}
+
+thread_local! {
+    /// The number of allocations this thread has asked for.
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The system allocator, counting every allocation per thread.
+///
+/// Counting per thread keeps the measurement of one test exact while
+/// other tests allocate on other threads.
+struct Counting;
+
+impl Counting {
+    /// Counts one allocation on the current thread. During thread
+    /// teardown the counter may already be gone, and the count is
+    /// skipped.
+    fn count() {
+        let _ = ALLOCATIONS.try_with(|allocations| allocations.set(allocations.get() + 1));
+    }
+}
+
+// SAFETY: every method forwards to `System` with its arguments
+// unchanged; counting touches only a const-initialized thread-local
+// `Cell`, which never allocates.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        Self::count();
+        // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        Self::count();
+        // SAFETY: the caller upholds `GlobalAlloc::alloc_zeroed`'s
+        // contract.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        Self::count();
+        // SAFETY: the caller upholds `GlobalAlloc::realloc`'s contract.
+        unsafe { System.realloc(pointer, layout, size) }
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        // SAFETY: the caller upholds `GlobalAlloc::dealloc`'s contract.
+        unsafe { System.dealloc(pointer, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// Returns how many allocations the current thread has asked for.
+fn allocations() -> usize {
+    ALLOCATIONS.with(Cell::get)
+}
+
+#[test]
+fn a_call_allocates_nothing() {
+    let before = allocations();
+    drop(black_box(vec![0u8; 16]));
+    assert!(allocations() > before, "the allocation counter is live");
+
+    let case = cases::mlp_relu::<f64>();
+    let sources = case.plan().sources(&case.network.parameters());
+    let input = feed::<f64, 32>(0, 0);
+    let before = allocations();
+    let output = emitted::mlp_relu(black_box(&sources), black_box(&input));
+    let after = allocations();
+    black_box(output);
+    assert_eq!(
+        after - before,
+        0,
+        "a call of the emitted function allocated"
+    );
+}

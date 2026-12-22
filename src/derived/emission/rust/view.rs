@@ -1,0 +1,155 @@
+use std::fmt::Write;
+
+use crate::Shape;
+use crate::payload::Layout;
+
+/// How an emitted loop names the element it is computing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Walk {
+    /// One `index` over the logical positions, for values every
+    /// operand of which reads in buffer order or reads one element.
+    Flat,
+    /// One `index_<axis>` per axis of extent above one, for values
+    /// with an operand that reads through its strides.
+    Nested,
+}
+
+/// A strided view over a named buffer of emitted code: the emit-time
+/// twin of a dense tensor.
+///
+/// The interpreter moves no element for a transpose, a narrow, or a
+/// broadcast; it rewrites a [`Layout`] over a shared buffer. The
+/// emitter runs the same layout algebra while it writes, so those
+/// operations cost emitted code nothing at all: they change which
+/// index expression a later loop spells. A constant is the limiting
+/// case, a view whose every stride is zero over a buffer of one
+/// element.
+#[derive(Debug, Clone)]
+pub(super) struct View {
+    /// The name of the buffer in emitted code.
+    buffer: String,
+    /// The length of the array the name binds by value, as a
+    /// materialized value does, or `None` when the name is a
+    /// reference to a slice.
+    owned: Option<usize>,
+    layout: Layout,
+}
+
+impl View {
+    /// Creates a view over a buffer that emitted code holds by
+    /// reference: an argument, or a span of the packed sources.
+    pub(super) fn borrowed(buffer: String, layout: Layout) -> Self {
+        Self {
+            buffer,
+            owned: None,
+            layout,
+        }
+    }
+
+    /// Creates the contiguous view of `shape` over an array emitted
+    /// code holds by value: a materialized result.
+    pub(super) fn owned(buffer: String, shape: Shape) -> Self {
+        Self {
+            buffer,
+            owned: Some(shape.volume()),
+            layout: Layout::contiguous(shape),
+        }
+    }
+
+    /// Returns the layout this view reads its buffer through.
+    pub(super) fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// Returns a view of the same buffer through another layout.
+    pub(super) fn relaid(&self, layout: Layout) -> Self {
+        Self {
+            buffer: self.buffer.clone(),
+            owned: self.owned,
+            layout,
+        }
+    }
+
+    /// Returns whether the element at logical position `p` is the
+    /// buffer element `offset + p`.
+    fn is_flat(&self) -> bool {
+        self.layout.is_contiguous()
+    }
+
+    /// Returns whether every logical position reads one buffer
+    /// element: no axis of extent above one advances the buffer.
+    fn is_uniform(&self) -> bool {
+        let axes = self.layout.shape().axes();
+        axes.iter()
+            .zip(self.layout.strides())
+            .all(|(&extent, &stride)| extent == 1 || stride == 0)
+    }
+
+    /// Returns whether a [`Walk::Flat`] loop can read this view.
+    pub(super) fn walks_flat(&self) -> bool {
+        self.is_flat() || self.is_uniform()
+    }
+
+    /// Returns the name of the array this view covers exactly, or
+    /// `None` when the view is borrowed or reads the array through
+    /// anything but its own row-major order: the test for a value
+    /// that can be returned as it stands.
+    pub(super) fn whole(&self) -> Option<&str> {
+        let exact =
+            self.owned == Some(self.layout.volume()) && self.layout.offset() == 0 && self.is_flat();
+        exact.then_some(self.buffer.as_str())
+    }
+
+    /// Renders the element the loop of `walk` is positioned at.
+    ///
+    /// # Panics
+    /// Panics if `walk` is flat and this view does not walk flat; the
+    /// emitter chooses the walk from the views it will render.
+    pub(super) fn element(&self, walk: Walk) -> String {
+        let offset = self.layout.offset();
+        let mut terms: Vec<String> = Vec::new();
+        if offset > 0 {
+            terms.push(offset.to_string());
+        }
+        if self.is_uniform() {
+            // One element, whatever the loop's position.
+        } else if walk == Walk::Flat {
+            assert!(self.is_flat(), "a flat walk reads contiguous views");
+            terms.push("index".to_string());
+        } else {
+            let axes = self.layout.shape().axes();
+            for (axis, (&extent, &stride)) in axes.iter().zip(self.layout.strides()).enumerate() {
+                match (extent, stride) {
+                    (1, _) | (_, 0) => {}
+                    (_, 1) => terms.push(format!("index_{axis}")),
+                    _ => terms.push(format!("index_{axis} * {stride}")),
+                }
+            }
+        }
+        let position = if terms.is_empty() {
+            "0".to_string()
+        } else {
+            terms.join(" + ")
+        };
+        format!("{}[{position}]", self.buffer)
+    }
+
+    /// Renders the buffer as a slice whose first element is this
+    /// view's first logical element: the operand form the slice
+    /// kernels take, with the strides passed beside it.
+    pub(super) fn slice(&self) -> String {
+        let mut rendered = String::new();
+        match (self.layout.offset(), self.owned) {
+            (0, None) => rendered.push_str(&self.buffer),
+            (0, Some(_)) => write!(rendered, "&{}", self.buffer).expect("writing to a string"),
+            (offset, _) => {
+                write!(rendered, "&{}[{offset}..]", self.buffer).expect("writing to a string");
+            }
+        }
+        rendered
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/view_tests.rs"]
+mod tests;

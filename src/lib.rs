@@ -70,6 +70,7 @@
 //! schedule   BoundEntry::lower     Plan: keep-set, liveness, election; describe
 //! catalog    Plan::patterns        elected offers as data, never rewrites
 //! text       Plan::emit_stablehlo  the interchange boundary
+//!            Plan::emit_rust       the schedule as a Rust function, bit for bit
 //! ```
 //!
 //! The value and cotangent rows compute over [`Tensor`]; the trace
@@ -110,6 +111,38 @@
 //! println!("{}", network.describe());
 //! let plan = network.entry([loss]).lower();
 //! println!("{}", plan.emit_stablehlo().expect("every operation lowers"));
+//! ```
+//!
+//! # Serving a small model
+//!
+//! A plan run interprets its schedule and allocates a tensor per
+//! value, which is the right machine for training and the wrong one
+//! for a small model evaluated under a latency budget.
+//! [`Plan::emit_rust`] writes the same schedule as one Rust function
+//! over fixed-size arrays, to be compiled into the caller's crate;
+//! [`Plan::sources`] packs the parameters it reads. The function
+//! calls the interpreter's own kernels in the recorded order, so it
+//! computes the bits of [`Network::forward`], and a call allocates
+//! nothing.
+//!
+//! ```
+//! use topos::{Tape, Tensor};
+//!
+//! let tape: Tape<f32> = Tape::new();
+//! let features = tape.input(Tensor::new([1, 2], [0.0, 0.0]));
+//! let weights = tape.parameter(Tensor::new([2, 1], [0.5, -0.25]));
+//! let signal = features.matmul(weights).tanh().symbol();
+//! let network = tape.into_network();
+//! let plan = network.entry([signal]).lower();
+//!
+//! // Written once, by a generator; the text goes into a file the
+//! // serving crate includes.
+//! let text = plan.emit_rust("signal").expect("the dense subset lowers");
+//! assert!(text.contains("pub fn signal<E: topos::Element + Copy>("));
+//!
+//! // Packed whenever the parameters change; read on every call.
+//! let sources = plan.sources(&network.parameters());
+//! assert_eq!(sources.fingerprint(), plan.fingerprint());
 //! ```
 // The default build forbids `unsafe` outright. A backend feature
 // drops `forbid` but keeps the crate-wide `deny`, so `unsafe`
@@ -154,7 +187,7 @@ pub use backend::{
     Backend, BackendUnavailable, Coverage, Dispatch, Fidelity, Formula, MapTask, Numerics,
     Precision, Service,
 };
-pub use emission::{EmitError, Emittable};
+pub use emission::{EmitError, Emittable, Sources};
 pub use engine::{BoundEntry, Entry, Fingerprint, PatternKind, PatternMatch, Plan, Run};
 pub use graph::{
     Adjoints, Detach, Field, Gradients, Network, Node, Opcode, Parameters, Symbol, Tape, Trace,
@@ -181,8 +214,8 @@ pub mod model {
         Activation, Adam, AdamW, Adjoints, BatchNorm, BoundEntry, Conv2d, Detach, Dropout,
         Embedding, Entry, Field, Gradients, LayerNorm, Linear, Mlp, Module, Muon, Network,
         NewtonSchulz, Normalization, Optimizer, Parameters, Path, Plan, RmsNorm, Run, Segment,
-        Sequential, Sgd, Shape, Symbol, Tape, Tensor, Value, Visitor, causal_mask, checkpoint,
-        concat, conv2d, cross_entropy, init, max_pool, named_parameters, parameters,
+        Sequential, Sgd, Shape, Sources, Symbol, Tape, Tensor, Value, Visitor, causal_mask,
+        checkpoint, concat, conv2d, cross_entropy, init, max_pool, named_parameters, parameters,
         scaled_dot_product, stack,
     };
 }
@@ -200,6 +233,6 @@ pub mod compiler {
         Differentiable, Dispatch, Element, Elementary, EmitError, Emittable, Entry, Fidelity,
         Fingerprint, Formula, GemmTask, MapOperation, MapTask, Network, Node, Normalized, Numerics,
         Opcode, Parameters, PatternKind, PatternMatch, Plan, Precision, Recordable, Run, Service,
-        Shape, Symbol, Tape, Tensor, Trace,
+        Shape, Sources, Symbol, Tape, Tensor, Trace,
     };
 }

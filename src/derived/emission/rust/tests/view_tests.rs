@@ -1,0 +1,194 @@
+use crate::Shape;
+use crate::payload::Layout;
+
+use super::{View, Walk};
+
+/// Returns a borrowed view named `a` through `layout`.
+fn borrowed(layout: Layout) -> View {
+    View::borrowed("a".to_string(), layout)
+}
+
+/// Returns the row-major layout of `axes`.
+fn contiguous<const RANK: usize>(axes: [usize; RANK]) -> Layout {
+    Layout::contiguous(Shape::new(axes))
+}
+
+#[test]
+fn a_flat_walk_reads_a_contiguous_view_at_the_index() {
+    let view = borrowed(contiguous([2, 3]));
+    assert_eq!(view.element(Walk::Flat), "a[index]");
+}
+
+#[test]
+fn a_flat_walk_adds_the_offset_of_a_narrowed_tail() {
+    let view = borrowed(contiguous([5]).narrow(0, 3, 2));
+    assert_eq!(view.element(Walk::Flat), "a[3 + index]");
+}
+
+#[test]
+fn a_flat_walk_reads_a_spread_element_at_zero() {
+    let view = borrowed(Layout::contiguous(Shape::scalar()).broadcast(Shape::new([2, 3])));
+    assert_eq!(view.element(Walk::Flat), "a[0]");
+}
+
+#[test]
+fn a_flat_walk_reads_a_spread_element_at_its_offset() {
+    let view = borrowed(
+        contiguous([4])
+            .narrow(0, 2, 1)
+            .broadcast(Shape::new([2, 3])),
+    );
+    assert_eq!(view.element(Walk::Flat), "a[2]");
+}
+
+#[test]
+#[should_panic(expected = "a flat walk reads contiguous views")]
+fn a_flat_walk_refuses_a_strided_view() {
+    let view = borrowed(contiguous([3, 5]).permute(&[1, 0]));
+    view.element(Walk::Flat);
+}
+
+#[test]
+fn a_nested_walk_spells_both_strides_of_a_permuted_view() {
+    // The permuted layout of a `[3, 5]` buffer is shaped `[5, 3]` with
+    // strides `[1, 5]`.
+    let view = borrowed(contiguous([3, 5]).permute(&[1, 0]));
+    assert_eq!(view.element(Walk::Nested), "a[index_0 + index_1 * 5]");
+}
+
+#[test]
+fn a_nested_walk_spells_the_offset_before_the_strides() {
+    let view = borrowed(contiguous([4, 3]).narrow(0, 1, 2));
+    assert_eq!(view.element(Walk::Nested), "a[3 + index_0 * 3 + index_1]");
+}
+
+#[test]
+fn a_nested_walk_skips_a_broadcast_axis() {
+    let view = borrowed(contiguous([3]).broadcast_along(0, &Shape::new([2, 3])));
+    assert_eq!(view.layout().strides(), &[0, 1]);
+    assert_eq!(view.element(Walk::Nested), "a[index_1]");
+}
+
+#[test]
+fn a_nested_walk_skips_an_axis_of_extent_one() {
+    // Shaped `[5, 1, 3]` with strides `[1, 5, 5]`: the middle axis
+    // never moves, whatever its stride.
+    let view = borrowed(contiguous([3, 1, 5]).permute(&[2, 1, 0]));
+    assert_eq!(view.layout().strides(), &[1, 5, 5]);
+    assert_eq!(view.element(Walk::Nested), "a[index_0 + index_2 * 5]");
+}
+
+#[test]
+fn a_nested_walk_writes_a_unit_stride_without_a_factor() {
+    let view = borrowed(contiguous([2, 3]));
+    assert_eq!(view.element(Walk::Nested), "a[index_0 * 3 + index_1]");
+}
+
+#[test]
+fn a_nested_walk_reads_an_all_zero_stride_view_at_its_offset() {
+    let spread = borrowed(Layout::contiguous(Shape::scalar()).broadcast(Shape::new([2, 3])));
+    assert_eq!(spread.element(Walk::Nested), "a[0]");
+    let offset = borrowed(
+        contiguous([4])
+            .narrow(0, 2, 1)
+            .broadcast(Shape::new([2, 3])),
+    );
+    assert_eq!(offset.element(Walk::Nested), "a[2]");
+}
+
+#[test]
+fn contiguous_and_uniform_views_walk_flat() {
+    assert!(borrowed(contiguous([2, 3])).walks_flat());
+    assert!(borrowed(contiguous([5]).narrow(0, 3, 2)).walks_flat());
+    assert!(
+        borrowed(Layout::contiguous(Shape::scalar()).broadcast(Shape::new([2, 3]))).walks_flat()
+    );
+}
+
+#[test]
+fn permuted_and_broadcast_views_do_not_walk_flat() {
+    assert!(!borrowed(contiguous([3, 5]).permute(&[1, 0])).walks_flat());
+    assert!(!borrowed(contiguous([3]).broadcast_along(0, &Shape::new([2, 3]))).walks_flat());
+}
+
+#[test]
+fn a_fresh_owned_view_is_whole() {
+    let view = View::owned("value_1".to_string(), Shape::new([2, 3]));
+    assert_eq!(view.whole(), Some("value_1"));
+}
+
+#[test]
+fn a_borrowed_view_is_never_whole() {
+    assert_eq!(borrowed(contiguous([2, 3])).whole(), None);
+}
+
+#[test]
+fn an_owned_view_narrowed_to_a_prefix_is_not_whole() {
+    // Offset zero and contiguous, but fewer elements than the array:
+    // returning the array would return too much.
+    let view = View::owned("value_1".to_string(), Shape::new([2, 3]));
+    let prefix = view.relaid(view.layout().narrow(0, 0, 1));
+    assert_eq!(prefix.layout().offset(), 0);
+    assert!(prefix.layout().is_contiguous());
+    assert_eq!(prefix.whole(), None);
+}
+
+#[test]
+fn an_owned_view_with_an_offset_is_not_whole() {
+    let view = View::owned("value_1".to_string(), Shape::new([2, 3]));
+    let tail = view.relaid(view.layout().narrow(0, 1, 1));
+    assert_eq!(tail.whole(), None);
+}
+
+#[test]
+fn an_owned_permuted_view_is_not_whole() {
+    let view = View::owned("value_1".to_string(), Shape::new([2, 3]));
+    let permuted = view.relaid(view.layout().permute(&[1, 0]));
+    assert_eq!(permuted.whole(), None);
+}
+
+#[test]
+fn an_owned_view_reshaped_to_the_same_volume_is_whole() {
+    let view = View::owned("value_1".to_string(), Shape::new([2, 3]));
+    let layout = view
+        .layout()
+        .reshape(Shape::new([3, 2]))
+        .expect("a contiguous layout reshapes");
+    assert_eq!(view.relaid(layout).whole(), Some("value_1"));
+}
+
+#[test]
+fn a_borrowed_slice_is_the_name() {
+    assert_eq!(borrowed(contiguous([2, 3])).slice(), "a");
+}
+
+#[test]
+fn an_owned_slice_borrows_the_array() {
+    let view = View::owned("value_1".to_string(), Shape::new([2, 3]));
+    assert_eq!(view.slice(), "&value_1");
+}
+
+#[test]
+fn a_slice_with_an_offset_starts_at_the_offset() {
+    let tail = borrowed(contiguous([10]).narrow(0, 7, 3));
+    assert_eq!(tail.slice(), "&a[7..]");
+    let owned = View::owned("value_1".to_string(), Shape::new([10]));
+    let owned_tail = owned.relaid(owned.layout().narrow(0, 7, 3));
+    assert_eq!(owned_tail.slice(), "&value_1[7..]");
+}
+
+#[test]
+fn relaying_keeps_the_buffer_and_the_ownership() {
+    let owned = View::owned("value_1".to_string(), Shape::new([2, 3]));
+    let layout = owned.layout().permute(&[1, 0]);
+    let relaid = owned.relaid(layout.clone());
+    assert_eq!(relaid.buffer, "value_1");
+    assert_eq!(relaid.owned, Some(6));
+    assert_eq!(relaid.layout(), &layout);
+
+    let view = borrowed(contiguous([2, 3]));
+    let relaid = view.relaid(layout.clone());
+    assert_eq!(relaid.buffer, "a");
+    assert_eq!(relaid.owned, None);
+    assert_eq!(relaid.slice(), "a");
+}
