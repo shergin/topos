@@ -155,7 +155,7 @@ pub use backend::{
     Precision, Service,
 };
 pub use emission::{EmitError, Emittable};
-pub use engine::{BoundEntry, Entry, PatternKind, PatternMatch, Plan, Run};
+pub use engine::{BoundEntry, Entry, Fingerprint, PatternKind, PatternMatch, Plan, Run};
 pub use graph::{
     Adjoints, Detach, Field, Gradients, Network, Node, Opcode, Parameters, Symbol, Tape, Trace,
     Value, concat, stack,
@@ -198,8 +198,8 @@ pub mod compiler {
     pub use crate::{
         Adjoints, Backend, BackendUnavailable, BatchNormTask, Bf16, BoundEntry, Coverage, Detach,
         Differentiable, Dispatch, Element, Elementary, EmitError, Emittable, Entry, Fidelity,
-        Formula, GemmTask, MapOperation, MapTask, Network, Node, Normalized, Numerics, Opcode,
-        Parameters, PatternKind, PatternMatch, Plan, Precision, Recordable, Run, Service, Shape,
-        Symbol, Tape, Tensor, Trace,
+        Fingerprint, Formula, GemmTask, MapOperation, MapTask, Network, Node, Normalized, Numerics,
+        Opcode, Parameters, PatternKind, PatternMatch, Plan, Precision, Recordable, Run, Service,
+        Shape, Symbol, Tape, Tensor, Trace,
     };
 }

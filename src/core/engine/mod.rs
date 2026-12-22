@@ -4,11 +4,13 @@
 //! it depends on it.
 
 mod entry;
+mod fingerprint;
 mod pattern;
 mod plan;
 mod run;
 
 pub use entry::{BoundEntry, Entry};
+pub use fingerprint::Fingerprint;
 pub use pattern::{PatternKind, PatternMatch};
 pub use plan::Plan;
 pub use run::Run;
