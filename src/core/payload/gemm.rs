@@ -196,8 +196,17 @@ pub fn multiply<Element: Differentiable>(task: &GemmTask<'_, Element>) -> Vec<El
 /// which it allocates. That is a right operand of more than a
 /// thousand `f32` columns.
 ///
+/// The kernel is always inlined, because its caller often knows the
+/// shapes: a function written by
+/// [`Plan::emit_rust`](crate::Plan::emit_rust) passes them as
+/// literals, and the compiler then keeps the one tile width that
+/// applies, with constant trip counts and no bounds checks left to
+/// make. That specialization measured a sixth off a small network's
+/// whole run.
+///
 /// # Panics
 /// Panics if `product` does not hold exactly `m * n` elements.
+#[inline(always)]
 pub fn multiply_into<Element: Differentiable>(
     task: &GemmTask<'_, Element>,
     product: &mut [Element],
@@ -226,6 +235,7 @@ pub fn multiply_into<Element: Differentiable>(
 /// Tiles are the outer loop and rows the inner one, so the strip of
 /// the right operand a tile reads stays in cache for every row that
 /// multiplies against it.
+#[inline(always)]
 fn tiled<Element: Differentiable, const WIDTH: usize>(
     task: &GemmTask<'_, Element>,
     product: &mut [Element],
@@ -263,7 +273,7 @@ fn tiled<Element: Differentiable, const WIDTH: usize>(
 /// over a plain slice and vectorizes; a strided right operand (a
 /// transposed one, most often) reads each lane through the stride,
 /// which is the measured cost of that case.
-#[inline]
+#[inline(always)]
 fn accumulated<Element: Differentiable, const WIDTH: usize>(
     task: &GemmTask<'_, Element>,
     row: usize,
