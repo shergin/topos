@@ -102,6 +102,7 @@ pub const SECTIONS: &[Section] = &[
             example("dual", "dual.rs"),
             example("element_seam", "element_seam.rs"),
             example("throughput", "throughput.rs"),
+            example("emit_rust", "emit_rust.rs"),
         ],
     },
     Section {

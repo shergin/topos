@@ -38,8 +38,10 @@ compiler — small enough to read because there is nothing else.
 - A plan is a schedule of what to run, what to keep, and what to
   free. It is derived from the spec and holds no state.
 - Fusion is an offer a run may elect, never a rewrite of the tape.
-- Emission writes the plan as text for an industrial backend. It
-  is a sibling of `describe`, not a second compiler.
+- Emission writes the plan as text for another compiler:
+  StableHLO for an industrial backend, or a Rust function for the
+  compiler already building the caller's crate. It is a sibling of
+  `describe`, not a second compiler.
 
 That list is also where new work lands. A new element type, a new
 fusion, a new backend, a new emission target, a new AD mode —
@@ -65,9 +67,10 @@ graded against the interpreter, without forking the crate.
 Production is an export of that discipline, not a third promise.
 What the stack hands over is a closed, statically shaped function
 with a shipped oracle and a StableHLO boundary, embeddable in a
-Rust process. It is offered where it fits and never chased: there
-is no coverage race with the general frameworks, and the ground
-worth holding is the small, checkable stack.
+Rust process or written out as Rust itself. It is offered where it
+fits and never chased: there is no coverage race with the general
+frameworks, and the ground worth holding is the small, checkable
+stack.
 
 ## The rules
 

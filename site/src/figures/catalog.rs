@@ -109,6 +109,7 @@ fn emission() -> Vec<Figure> {
         "emit_conv" => ("A convolution recorded as pad, unfold, permute, reshape, and a matrix product, emitted as `stablehlo.convolution`; a max-pool as `reduce_window`. The same match that fuses at home raises abroad.", card(72, 16)),
         "emit_attention" => ("One attention head as StableHLO: the composition the facade recorded, written out for another compiler. The stable softmax is the only fused core in it.", card(72, 16)),
         "emit_results" => ("Result order is declared. The plan's results are the entry's roots then its observes, in that order, and the emitted function returns exactly that list.", card(72, 16)),
+        "emit_rust" => ("The same graph as a Rust function: the packed weights and one array per input in, the loss out. Each comment is the plan's own line for that node, with the code it needed below it.", card(72, 16)),
     ]
 }
 

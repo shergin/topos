@@ -80,7 +80,11 @@ free, which patterns to elect. It freezes a prefix of the spec
 and takes `Parameters` per call, so it holds no state.
 `Plan::forward` matches the interpreter bit for bit wherever
 only exact kernels serve. `Plan::emit_stablehlo` writes the
-plan as text.
+plan as text; `Plan::emit_rust` writes it as one Rust function,
+bit-identical to the interpreter, that reads the weights
+`Plan::sources` packs. `Plan::fingerprint` hashes the plan's
+structure, so emitted code can refuse weights packed from another
+plan.
 
 **Pattern.** A structural match over frozen columns, not a tape
 rewrite. Discovery pools candidates; each consumer elects.

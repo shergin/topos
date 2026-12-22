@@ -7,6 +7,70 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- `Plan::emit_rust(name)` writes a compiled plan as one Rust function
+  over fixed-size arrays, generic over the element type, to be
+  compiled into the caller's own crate. It takes the packed sources
+  and one array per input and returns the declared results. Layout
+  operations (broadcast, permute, narrow, reshape, sliding windows)
+  write no code, a chain of elementwise operations is one loop, a
+  matrix product is one call of the reference kernel (once per batch
+  position when batched), sums fold in the interpreter's order, and
+  the fused `log_softmax` and `logsumexp` are the interpreter's
+  formula. The function therefore computes the bits of
+  `Network::forward`, and a call keeps every value on the stack.
+  Everything a dense, convolutional, or attention network evaluates
+  lowers, and so does a dense network's loss with its recorded
+  gradient. `Fold` (the adjoint of sliding windows, so a
+  convolution's gradient) and the lookups `Gather` and `Scatter`
+  answer `EmitError::Unsupported`. The emitted files under
+  `tests/emitted/` are checked in, pinned as text by one test target,
+  and compiled and compared bitwise with the interpreter in `f32` and
+  `f64` by another.
+- `Plan::sources(&parameters)` packs every parameter and leaf an
+  emitted function reads into one contiguous `Sources` block, in
+  schedule order. Packing is the one step that validates and
+  allocates; pack again after the weights change, while the old block
+  keeps serving the values it was packed from.
+- `Plan::fingerprint()` returns a `Fingerprint`, a 64-bit FNV-1a hash
+  of the plan's canonical text: the scheduled operations, their
+  operands by rank, their shapes, and the declared results, with no
+  payloads, origins, or element type. Two plans share it exactly when
+  a forward run of each computes the same function of its sources.
+  An emitted function states the fingerprint it was written from, and
+  `Sources::of` panics on a block packed from a plan of another
+  structure, so a stale generated file fails at its first call
+  instead of misreading the weights.
+- `reference::multiply_into(task, &mut buffer)`: the reference matrix
+  product into a caller-owned buffer, allocation-free except when the
+  right operand's rows sit more than 4 KiB apart. `reference::multiply`
+  is now this kernel over a fresh buffer, so both share one
+  accumulation order.
+- `examples/emit_rust.rs` serves a `[32, 64, 32, 1]` ReLU network
+  through a checked-in emitted file (`examples/emit_rust/signal.rs`):
+  it checks the file against a fresh emission (or rewrites it when run
+  with `emit`), packs the weights, asserts bit-equality with
+  `Network::forward`, and times the call against `Plan::forward`. On
+  an M1 Pro, `f32`, one sample: about 205 ns and no allocations,
+  against 2.3 us and 32 allocations.
+
+### Changed
+
+- The reference matrix product keeps a fixed-width tile of up to 32
+  adjacent output columns in registers through the whole inner axis,
+  instead of loading and storing a row of accumulators at every inner
+  step. The accumulation order is unchanged, so the bits are too.
+  Measured on an M1 Pro as time against the previous kernel: 0.34 to
+  0.38 on 8- to 32-square products, 0.67 to 0.78 on 128- to
+  512-square, 0.39 to 0.90 on single-row products up to 1024 columns,
+  and 0.27 on a 64x512 by 512x4 product. A right operand whose rows
+  sit more than 4 KiB apart (above 1024 `f32` columns) is streamed row
+  by row as before and measures the same. The default build's
+  square-product rate in `docs/acceleration.md` is updated.
+- `EmitError::Unsupported` now reads "which this emission does not
+  lower yet", since it serves both emission targets.
+
 ## [0.13.2] - 2026-12-18
 
 ### Added

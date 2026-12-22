@@ -11,8 +11,8 @@ feature flag.
 
 The tables are a snapshot from one Apple M1 Pro. They show
 order-of-magnitude and which rung wins, not a promise for your
-chip. Rerun on yours: `cargo bench`, the `throughput` example,
-and the scripts in [`tools/`](../tools/).
+chip. Rerun on yours: `cargo bench`, the `throughput` and
+`emit_rust` examples, and the scripts in [`tools/`](../tools/).
 
 ## Turn it on
 
@@ -73,10 +73,17 @@ Matrix products, 512- to 2048-square; maps are `f32 tanh` at
 
 | build | products | maps |
 |---|---|---|
-| default | 26 GFLOP/s `f32`, 13 `f64` | 0.4 Gelem/s |
+| default | 25–33 GFLOP/s `f32`, 13–18 `f64` | 0.4 Gelem/s |
 | `simd` | 96 GFLOP/s `f32`, 47 `f64` | 0.4 Gelem/s |
 | `accelerate` | 1.6 TFLOP/s `f32`, 550 GFLOP/s `f64` | 1.2 Gelem/s |
 | `metal` | 1.4 TFLOP/s `f32` at large sizes; no `f64` | 2.2–2.7 Gelem/s above 128k |
+
+The default build's range is the register-tiled reference
+product: 33 GFLOP/s `f32` and 18 `f64` at 512-square, falling to
+the previous kernel's 25 and 13 once a right operand's rows are
+more than 4 KiB apart (2048-square `f32`, 1024-square `f64`), where
+it streams rows as before. `cargo bench --bench gemm -- square`
+reproduces it.
 
 The `simd` row is NEON on that M1; on x86 it is AVX-512 or AVX2
 and should be the same order. The naive strided loop is 0.4
@@ -134,7 +141,8 @@ example prints one for a full training step.
 A compiled plan is already a closed, statically shaped tensor
 function. `Plan::emit_stablehlo` writes it as text; an industrial
 runtime takes it from there. Nothing XLA-shaped links in-crate.
-See [Vision](vision.md).
+See [Vision](vision.md). For a small model served inside your own
+process, see the next section.
 
 Compile cost amortized, same snapshot:
 
@@ -149,6 +157,65 @@ XLA because both ride BLAS. The interpreter is a spec, not a
 runner. Modules are parsed and checked against the plan whenever
 a JAX toolchain is present (`TOPOS_STABLEHLO_VALIDATOR`,
 `TOPOS_STABLEHLO_EVALUATOR`).
+
+## Serving a small model in-process
+
+For a small dense model under a latency budget, the interpreter is
+the wrong machine: each call walks the schedule and allocates a
+tensor per value, and for a model this size that overhead is most
+of the time. `Plan::emit_rust` writes the plan as one Rust
+function over fixed-size arrays, which the compiler already
+building your crate compiles with the shapes as constants.
+
+The workflow is a checked-in generated file:
+
+1. A small generator records the model, lowers an entry, and
+   writes `plan.emit_rust("name")` to a `.rs` file you commit.
+   Regenerating is an explicit step.
+2. The serving code `include!`s that file and packs the weights
+   once with `plan.sources(&parameters)`; it packs again only when
+   the weights change.
+3. Each request is one call: `name(&sources, &features)`.
+
+A file left stale by a model change is caught rather than misread:
+the function states the plan's `Fingerprint`, and `Sources::of`
+panics at the first call if the block came from a plan of another
+structure. [`examples/emit_rust.rs`](../examples/emit_rust.rs) is
+the whole loop, and its stdout explains each step.
+
+Same snapshot, `f32`, one sample per call, ReLU networks:
+
+| network | `Plan::forward` | emitted function |
+|---|---|---|
+| `[32, 64, 32, 1]` | 2.3 µs, 32 allocations | 205 ns, 0 allocations |
+| `[128, 256, 128, 1]` | 6.4–6.6 µs | 3.9–4.0 µs |
+
+The `Plan::forward` figure includes wrapping the input array in a
+tensor. The gap is the interpreter's overhead, so it narrows as the
+arithmetic grows.
+
+The function calls the interpreter's own kernels in the recorded
+order and reorders no sum, so it returns the bits of
+`Network::forward`, not an approximation. The emitted files under
+[`tests/emitted/`](../tests/emitted/) are checked in, and the test
+suite compiles them and compares every result with the interpreter
+bitwise, in `f32` and `f64`.
+
+Limits today:
+
+- Dense, convolutional, and attention networks lower, and so does
+  a dense network's loss with its recorded gradient. `Fold` (the
+  gradient of sliding windows, so of a convolution) and the
+  lookups `Gather` and `Scatter` (embeddings) answer
+  `EmitError::Unsupported`. Only the dense case above has been
+  timed.
+- Every value lives in an array on the stack. A call uses at most
+  the summed volume of the plan's scheduled values, and less where
+  a chain fuses or a layout operation writes nothing. That suits
+  small models; a large one can overflow the stack.
+- A matrix product whose right operand has rows wider than 4 KiB
+  (more than 1024 `f32` columns) streams through one heap-allocated
+  row, so such a call is not allocation-free.
 
 ## For a new element
 

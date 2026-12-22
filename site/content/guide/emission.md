@@ -32,9 +32,25 @@ What did not earn an instruction is emitted as the composition it is. One attent
 
 {{figure emit_attention}}
 
+## The plan as Rust
+
+The same plan can be written for a different compiler: the one already building your own crate. `Plan::emit_rust` writes it as one ordinary Rust function over fixed-size arrays. It is meant for a small model that has to answer quickly inside your own program, where interpreting a plan costs more than the arithmetic does: the interpreter walks the schedule and allocates a tensor for every value on every call, and the emitted function does neither.
+
+{{figure emit_rust}}
+
+Each comment is the plan's own line for that node, and the code under it is what that node needed. Layout operations such as a broadcast or a transpose write no code at all, a chain of elementwise operations becomes one loop, and a matrix product is one call of the crate's own reference kernel. The function is generic over the number type, so one text serves `f32` and `f64`.
+
+The weights do not appear in the text. `Plan::sources` packs them into one block that the function reads, so retraining means packing again, not emitting again. The block carries the plan's fingerprint, a hash of the plan's structure, and the function states the fingerprint it was written from: a generated file left behind by a model change refuses the new weights at its first call instead of misreading them.
+
+The intended workflow is a checked-in generated file: a small generator writes the text to a `.rs` file you commit, and the serving code includes it. [`emit_rust.rs`](../../examples/#emit_rust) is that loop end to end, with the call timed against `Plan::forward`.
+
+Dense, convolutional, and attention networks lower, as do a dense network's loss and its recorded gradient. The gradient of a convolution and the embedding lookups do not lower yet and answer `EmitError::Unsupported`. Every value lives on the stack, which suits small models; a large one can overflow it.
+
 ## Conformance
 
-The slow run still checks the other side of the boundary. When `TOPOS_STABLEHLO_VALIDATOR` and `TOPOS_STABLEHLO_EVALUATOR` point at a toolchain — [`tools/validate-stablehlo.py`](https://github.com/shergin/topos/blob/master/tools/validate-stablehlo.py) and [`tools/eval-stablehlo.py`](https://github.com/shergin/topos/blob/master/tools/eval-stablehlo.py), which use the MLIR bindings a `jax` install bundles — every emitted module in the test suite is parsed by an external parser and executed by the StableHLO reference interpreter, and its results are checked against the plan's own within an envelope. Where float physics forbids bit-identity the check is a tolerance, and a miss is reported, not skipped. CI runs this job.
+Rust emission is checked bitwise. It calls the interpreter's own kernels in the recorded order, so its results are the bits of `Network::forward`; the emitted files under [`tests/emitted/`](https://github.com/shergin/topos/tree/master/tests/emitted) are checked in, and the test suite compiles them and compares every result with the interpreter in `f32` and `f64`.
+
+For StableHLO, the slow run checks the other side of the boundary. When `TOPOS_STABLEHLO_VALIDATOR` and `TOPOS_STABLEHLO_EVALUATOR` point at a toolchain — [`tools/validate-stablehlo.py`](https://github.com/shergin/topos/blob/master/tools/validate-stablehlo.py) and [`tools/eval-stablehlo.py`](https://github.com/shergin/topos/blob/master/tools/eval-stablehlo.py), which use the MLIR bindings a `jax` install bundles — every emitted module in the test suite is parsed by an external parser and executed by the StableHLO reference interpreter, and its results are checked against the plan's own within an envelope. Where float physics forbids bit-identity the check is a tolerance, and a miss is reported, not skipped. CI runs this job.
 
 On a language model, the in-crate run, the in-crate plan, and XLA on CPU produce the same text. The same module through a vendor GPU plugin ran faster and was wrong — and the disagreement was provable because three independent implementations agreed with each other and it did not. [GPT-2 on topos](../../examples/gpt2/) tells it in full.
 

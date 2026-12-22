@@ -34,6 +34,7 @@ record regression
 record mlp_xor
 record moons
 record throughput
+record emit_rust
 record makemore_bigram
 record makemore_mlp
 record makemore_mlp_facade

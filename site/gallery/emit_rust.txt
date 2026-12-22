@@ -1,0 +1,63 @@
+
+== 1. record the model and lower it to a plan ==
+
+The network [32, 64, 32, 1] was recorded as a list of operations; lowering it
+produced a plan: the schedule a run follows. The plan has 20 nodes
+and the structural fingerprint a3e70cded339f35e, a hash of what it computes
+(not of the weights).
+
+== 2. emit the plan as Rust ==
+
+`emit_rust` wrote a function of 98 lines. Its signature:
+
+    pub fn signal<E: topos::Element + Copy>(
+        sources: &topos::Sources<E>,
+        input_0: &[E; 32],
+    ) -> [E; 1]
+
+It takes the packed weights and one array of 32 features, and returns
+the score. It is generic over the number type, so the same text serves
+`f32` and `f64`.
+
+== 3. compare with the checked-in file ==
+
+The file this program includes matches the fresh text, so the compiled
+function is the current model's. A stale file that still compiled would
+be caught anyway: the function states the fingerprint of the plan it was
+written from, and its first call panics if the packed weights below come
+from a plan of another structure, instead of computing garbage.
+
+== 4. pack the weights ==
+
+`Plan::sources` copied every weight and bias the function reads, and the
+zero each ReLU compares against, into one block of 4227 numbers,
+stamped with the plan's fingerprint. Packing is the only step that
+allocates; pack again whenever the weights change.
+
+== 5. call it, and check it against the interpreter ==
+
+request 0: score   1.66933346, identical bits to `Network::forward`
+request 1: score  -0.36183423, identical bits to `Network::forward`
+request 2: score  -0.43557340, identical bits to `Network::forward`
+request 3: score  -0.28174549, identical bits to `Network::forward`
+
+The function calls the same kernels in the same order as the interpreter,
+so the scores agree in every bit, not just approximately.
+
+== 6. time a call ==
+
+                      time per call       heap allocations
+`Plan::forward`             2.46 us                     32
+emitted `signal`             209 ns                      0
+
+Each figure is the median over 101 batches of the mean time of one
+call. `Plan::forward` is timed from an array of features to the score,
+including wrapping the array in a tensor.
+
+The emitted function is 11.8x faster here. Both compute the same bits;
+the difference is the work around the arithmetic. The interpreter walks
+its schedule and allocates a tensor for every value on each call. The
+emitted function has no schedule left to walk, keeps every value in a
+fixed-size array on the stack, and gives the compiler the shapes as
+constants. That pays off for small models like this one; for large ones
+the arithmetic dominates and the two converge.
