@@ -94,16 +94,19 @@ Whole training steps, same snapshot (batch 64, `f32`):
 
 | build | `mnist` ms/step | `cifar10` ms/step |
 |---|---|---|
-| default | 106.8 | 391.5 |
-| `accelerate` | 82.0 (−23%) | 261.9 (−33%) |
-| `metal` | 107.7 (0%) | 313.3 (−20%) |
+| default | 81.8 | 345.5 |
+| `accelerate` | 68.4 (−16%) | 244.4 (−29%) |
+| `metal` | 81.6 (0%) | 287.0 (−17%) |
 
 The wins track how much of the step is a product, not the ladder
 ratios: these convolutions are skinny, and window fills still
-run the built-in paths. Metal's flat MNIST row is the threshold
+run the built-in paths. The backends' margins narrowed when the
+default build's own products got faster: there is less product
+time left to save. Metal's flat MNIST row is the threshold
 working — every product sits below the bar, so the run matches
-the default bits. Accuracies differ across `Fast` builds because
-each backend sums in its own order; each trajectory is valid.
+the default bits and prints the same loss and accuracy.
+Accuracies differ across the other `Fast` builds because each
+backend sums in its own order; each trajectory is valid.
 
 Broadcasts are views, not copies: a stride-0 window over the
 source. The default build already runs them at slice speed
