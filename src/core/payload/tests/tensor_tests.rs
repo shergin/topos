@@ -1,4 +1,4 @@
-use crate::{Shape, Tape};
+use crate::{Element, Elementary, MapOperation, Numerics, Shape, Tape};
 
 use super::Tensor;
 
@@ -1348,5 +1348,368 @@ fn display_prints_the_bare_element_at_rank_zero() {
     assert_eq!(
         Tensor::new([2, 2], [1.0_f64, 2.0, 3.0, 4.0]).to_string(),
         "[[1, 2], [3, 4]]"
+    );
+}
+
+/// Inputs where the kernels measurably differ from the reference, so a
+/// map that silently took the reference would fail the `Fast` checks.
+const DIFFERING_F32: [u32; 4] = [0x3587_fffc, 0x3f80_ce69, 0x3d80_011a, 0x3e80_0f94];
+
+/// The `f64` twin of [`DIFFERING_F32`].
+const DIFFERING_F64: [u64; 4] = [
+    0x3ff0_001f_7510_4d55,
+    0x3ff0_003e_ea20_9aaa,
+    0x3fd3_3333_3333_3333,
+    0x3fd3_3348_2be8_bc16,
+];
+
+/// Returns 24 values for a `[4, 6]` map operand: the given ones first,
+/// then a spread over `[-3, 3]` with both signed zeros.
+fn map_values(differing: [f64; 4]) -> Vec<f64> {
+    let mut values = differing.to_vec();
+    values.extend([0.0, -0.0]);
+    values.extend((0..18).map(|index| (index as f64 - 9.0) / 3.0 + 0.0625));
+    values
+}
+
+/// Returns the `[4, 6]` `f32` map operand.
+fn operand_f32() -> Tensor<f32> {
+    let differing = DIFFERING_F32.map(|bits| f32::from_bits(bits) as f64);
+    Tensor::new(
+        [4, 6],
+        map_values(differing)
+            .into_iter()
+            .map(|value| value as f32)
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Returns the `[4, 6]` `f64` map operand.
+fn operand_f64() -> Tensor<f64> {
+    Tensor::new([4, 6], map_values(DIFFERING_F64.map(f64::from_bits)))
+}
+
+/// Applies the tensor method that `operation` names.
+fn apply<E: Element>(tensor: &Tensor<E>, operation: MapOperation) -> Tensor<E> {
+    match operation {
+        MapOperation::Exp => tensor.exp(),
+        MapOperation::Ln => tensor.ln(),
+        MapOperation::Sqrt => tensor.sqrt(),
+        MapOperation::Tanh => tensor.tanh(),
+        MapOperation::Sin => tensor.sin(),
+        MapOperation::Cos => tensor.cos(),
+        MapOperation::Log1p => tensor.log1p(),
+        MapOperation::Expm1 => tensor.expm1(),
+        MapOperation::Erf => tensor.erf(),
+        MapOperation::ErfDerivative => tensor.erf_derivative(),
+    }
+}
+
+/// Applies `operation` to one element by its exact trait method; the
+/// trait is named so that a concrete float never resolves to the
+/// standard library's inherent method.
+fn exact<E: Element>(element: E, operation: MapOperation) -> E {
+    match operation {
+        MapOperation::Exp => Elementary::exp(&element),
+        MapOperation::Ln => Elementary::ln(&element),
+        MapOperation::Sqrt => Elementary::sqrt(&element),
+        MapOperation::Tanh => Elementary::tanh(&element),
+        MapOperation::Sin => Elementary::sin(&element),
+        MapOperation::Cos => Elementary::cos(&element),
+        MapOperation::Log1p => Elementary::log1p(&element),
+        MapOperation::Expm1 => Elementary::expm1(&element),
+        MapOperation::Erf => Elementary::erf(&element),
+        MapOperation::ErfDerivative => Elementary::erf_derivative(&element),
+    }
+}
+
+/// Returns the bit patterns of a tensor's elements in logical order.
+fn bit_patterns<E: Element>(tensor: &Tensor<E>, bits: impl Fn(E) -> u64) -> Vec<u64> {
+    tensor.iter().map(bits).collect()
+}
+
+/// Returns the operand in every storage a map can meet, each with the
+/// same logical shape `[4, 6]` except the transposed one: dense, a
+/// transposed view, a narrowed view of a wider buffer, a broadcast of
+/// one row, and a constant fill of `constant`.
+fn storages<E: Element>(operand: &Tensor<E>, constant: E) -> Vec<(&'static str, Tensor<E>)> {
+    let elements = operand.to_vec();
+    let wide: Vec<E> = elements
+        .chunks(6)
+        .flat_map(|row| {
+            let mut padded = row.to_vec();
+            padded.extend(row[..3].iter().cloned());
+            padded
+        })
+        .collect();
+    vec![
+        ("dense", operand.clone()),
+        ("transposed", operand.transpose()),
+        ("narrowed", Tensor::new([4, 9], wide).narrow(1, 0, 6)),
+        (
+            "broadcast",
+            Tensor::new([6], elements[..6].to_vec()).broadcast_along(0, 4),
+        ),
+        ("constant", Tensor::filled([4, 6], constant)),
+    ]
+}
+
+/// Asserts, under whatever posture is installed, that every storage of
+/// `operand` maps `operation` to the bits of its own dense
+/// materialization and that each element takes `reading`.
+fn assert_every_storage_reads<E: Element>(
+    operand: &Tensor<E>,
+    constant: E,
+    operation: MapOperation,
+    bits: impl Fn(E) -> u64 + Copy,
+    reading: impl Fn(E, MapOperation) -> E,
+) {
+    for (storage, tensor) in storages(operand, constant) {
+        let materialized = Tensor::new(tensor.shape(), tensor.to_vec());
+        let mapped = apply(&tensor, operation);
+        assert_eq!(mapped.shape(), tensor.shape(), "{storage}");
+        assert_eq!(
+            bit_patterns(&mapped, bits),
+            bit_patterns(&apply(&materialized, operation), bits),
+            "{operation:?} of the {storage} storage"
+        );
+        let expected: Vec<u64> = tensor
+            .iter()
+            .map(|element| bits(reading(element, operation)))
+            .collect();
+        assert_eq!(
+            bit_patterns(&mapped, bits),
+            expected,
+            "{operation:?} of the {storage} storage"
+        );
+    }
+}
+
+/// Returns the bits of an `f32` element, widened.
+fn bits_f32(element: f32) -> u64 {
+    element.to_bits() as u64
+}
+
+/// Returns the bits of an `f64` element.
+fn bits_f64(element: f64) -> u64 {
+    element.to_bits()
+}
+
+#[test]
+fn exp_and_tanh_take_the_fast_reading_under_the_ambient_posture() {
+    for operation in [MapOperation::Exp, MapOperation::Tanh] {
+        let operand = operand_f32();
+        let mapped = apply(&operand, operation);
+        let mut differs = false;
+        for (output, input) in mapped.iter().zip(operand.iter()) {
+            assert_eq!(output.to_bits(), input.fast(operation).to_bits());
+            differs |= output.to_bits() != exact(input, operation).to_bits();
+        }
+        assert!(
+            differs,
+            "f32 {operation:?} answered the reference everywhere"
+        );
+
+        let operand = operand_f64();
+        let mapped = apply(&operand, operation);
+        let mut differs = false;
+        for (output, input) in mapped.iter().zip(operand.iter()) {
+            assert_eq!(output.to_bits(), input.fast(operation).to_bits());
+            differs |= output.to_bits() != exact(input, operation).to_bits();
+        }
+        assert!(
+            differs,
+            "f64 {operation:?} answered the reference everywhere"
+        );
+    }
+}
+
+#[test]
+fn exp_and_tanh_answer_the_reference_bits_inside_exactly() {
+    Numerics::exactly(|| {
+        for operation in [MapOperation::Exp, MapOperation::Tanh] {
+            let operand = operand_f32();
+            for (output, input) in apply(&operand, operation).iter().zip(operand.iter()) {
+                assert_eq!(output.to_bits(), exact(input, operation).to_bits());
+            }
+            let operand = operand_f64();
+            for (output, input) in apply(&operand, operation).iter().zip(operand.iter()) {
+                assert_eq!(output.to_bits(), exact(input, operation).to_bits());
+            }
+        }
+    });
+}
+
+#[test]
+fn every_storage_maps_to_the_same_bits_under_each_posture() {
+    // The constant is a value the kernels read differently from the
+    // reference, so a constant that skipped the posture would show.
+    let constant_f32 = f32::from_bits(DIFFERING_F32[2]);
+    let constant_f64 = f64::from_bits(DIFFERING_F64[2]);
+    for operation in [MapOperation::Exp, MapOperation::Tanh] {
+        assert_every_storage_reads(
+            &operand_f32(),
+            constant_f32,
+            operation,
+            bits_f32,
+            |element, operation| element.fast(operation),
+        );
+        assert_every_storage_reads(
+            &operand_f64(),
+            constant_f64,
+            operation,
+            bits_f64,
+            |element, operation| element.fast(operation),
+        );
+        Numerics::exactly(|| {
+            assert_every_storage_reads(&operand_f32(), constant_f32, operation, bits_f32, exact);
+            assert_every_storage_reads(&operand_f64(), constant_f64, operation, bits_f64, exact);
+        });
+    }
+}
+
+#[test]
+fn operations_without_a_kernel_are_the_same_under_both_postures() {
+    let operations = [
+        MapOperation::Ln,
+        MapOperation::Sqrt,
+        MapOperation::Sin,
+        MapOperation::Cos,
+        MapOperation::Log1p,
+        MapOperation::Expm1,
+        MapOperation::Erf,
+        MapOperation::ErfDerivative,
+    ];
+    for operation in operations {
+        for (storage, tensor) in storages(&operand_f32(), 0.75) {
+            let fast = bit_patterns(&apply(&tensor, operation), bits_f32);
+            let exactly = Numerics::exactly(|| bit_patterns(&apply(&tensor, operation), bits_f32));
+            assert_eq!(fast, exactly, "f32 {operation:?} of the {storage} storage");
+        }
+        assert_every_storage_reads(&operand_f32(), 0.75, operation, bits_f32, exact);
+        for (storage, tensor) in storages(&operand_f64(), 0.75) {
+            let fast = bit_patterns(&apply(&tensor, operation), bits_f64);
+            let exactly = Numerics::exactly(|| bit_patterns(&apply(&tensor, operation), bits_f64));
+            assert_eq!(fast, exactly, "f64 {operation:?} of the {storage} storage");
+        }
+        assert_every_storage_reads(&operand_f64(), 0.75, operation, bits_f64, exact);
+    }
+}
+
+/// Returns the log-softmax along axis 1 spelled out with `exponential`
+/// for the one transcendental the method takes in the shifted space.
+fn spelled_log_softmax<E: Element>(tensor: &Tensor<E>, exponential: impl Fn(E) -> E) -> Tensor<E> {
+    let peak = tensor.max_along(1).broadcast_along_like(1, tensor);
+    let shifted = tensor.clone() - peak;
+    let powers = Tensor::new(
+        shifted.shape(),
+        shifted.iter().map(exponential).collect::<Vec<_>>(),
+    );
+    let normalizer = powers.sum_along(1).ln();
+    shifted.clone() - normalizer.broadcast_along_like(1, &shifted)
+}
+
+/// Returns the log-sum-exp along axis 1 spelled out as
+/// [`spelled_log_softmax`] is.
+fn spelled_logsumexp<E: Element>(tensor: &Tensor<E>, exponential: impl Fn(E) -> E) -> Tensor<E> {
+    let peak = tensor.max_along(1);
+    let shifted = tensor.clone() - peak.broadcast_along_like(1, tensor);
+    let powers = Tensor::new(
+        shifted.shape(),
+        shifted.iter().map(exponential).collect::<Vec<_>>(),
+    );
+    peak + powers.sum_along(1).ln()
+}
+
+/// Asserts `fast` within the accelerated-map envelope of `exact`,
+/// elementwise.
+fn assert_within_envelope(fast: &Tensor<f64>, exact: &Tensor<f64>, epsilon: f64, label: &str) {
+    for (actual, expected) in fast.iter().zip(exact.iter()) {
+        assert!(
+            (actual - expected).abs() <= 4.0 * epsilon * (1.0 + expected.abs()),
+            "{label}: {actual:e} against {expected:e}"
+        );
+    }
+}
+
+#[test]
+fn log_softmax_and_logsumexp_take_the_posture_of_their_exponential() {
+    let operand = operand_f32();
+    let fast_softmax = operand.log_softmax(1);
+    let fast_total = operand.logsumexp(1);
+    let (exact_softmax, exact_total) =
+        Numerics::exactly(|| (operand.log_softmax(1), operand.logsumexp(1)));
+    let fast_exp = |element: f32| element.fast(MapOperation::Exp);
+    let exact_exp = |element: f32| Elementary::exp(&element);
+    assert_eq!(
+        bit_patterns(&fast_softmax, bits_f32),
+        bit_patterns(&spelled_log_softmax(&operand, fast_exp), bits_f32)
+    );
+    assert_eq!(
+        bit_patterns(&fast_total, bits_f32),
+        bit_patterns(&spelled_logsumexp(&operand, fast_exp), bits_f32)
+    );
+    Numerics::exactly(|| {
+        assert_eq!(
+            bit_patterns(&exact_softmax, bits_f32),
+            bit_patterns(&spelled_log_softmax(&operand, exact_exp), bits_f32)
+        );
+        assert_eq!(
+            bit_patterns(&exact_total, bits_f32),
+            bit_patterns(&spelled_logsumexp(&operand, exact_exp), bits_f32)
+        );
+    });
+    let widen = |tensor: &Tensor<f32>| tensor.convert::<f64>();
+    let epsilon = f32::EPSILON as f64;
+    assert_within_envelope(
+        &widen(&fast_softmax),
+        &widen(&exact_softmax),
+        epsilon,
+        "f32 log_softmax",
+    );
+    assert_within_envelope(
+        &widen(&fast_total),
+        &widen(&exact_total),
+        epsilon,
+        "f32 logsumexp",
+    );
+
+    let operand = operand_f64();
+    let fast_softmax = operand.log_softmax(1);
+    let fast_total = operand.logsumexp(1);
+    let (exact_softmax, exact_total) =
+        Numerics::exactly(|| (operand.log_softmax(1), operand.logsumexp(1)));
+    let fast_exp = |element: f64| element.fast(MapOperation::Exp);
+    let exact_exp = |element: f64| Elementary::exp(&element);
+    assert_eq!(
+        bit_patterns(&fast_softmax, bits_f64),
+        bit_patterns(&spelled_log_softmax(&operand, fast_exp), bits_f64)
+    );
+    assert_eq!(
+        bit_patterns(&fast_total, bits_f64),
+        bit_patterns(&spelled_logsumexp(&operand, fast_exp), bits_f64)
+    );
+    Numerics::exactly(|| {
+        assert_eq!(
+            bit_patterns(&exact_softmax, bits_f64),
+            bit_patterns(&spelled_log_softmax(&operand, exact_exp), bits_f64)
+        );
+        assert_eq!(
+            bit_patterns(&exact_total, bits_f64),
+            bit_patterns(&spelled_logsumexp(&operand, exact_exp), bits_f64)
+        );
+    });
+    assert_within_envelope(
+        &fast_softmax,
+        &exact_softmax,
+        f64::EPSILON,
+        "f64 log_softmax",
+    );
+    assert_within_envelope(&fast_total, &exact_total, f64::EPSILON, "f64 logsumexp");
+    // The exponential differs on this operand, so the two postures
+    // must too, or the `Fast` assertions above checked nothing.
+    assert_ne!(
+        bit_patterns(&fast_softmax, bits_f64),
+        bit_patterns(&exact_softmax, bits_f64)
     );
 }

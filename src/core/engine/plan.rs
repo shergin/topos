@@ -85,7 +85,7 @@ fn fed(formula: Formula) -> bool {
 /// changes what is computed — plan runs reproduce the interpreter's
 /// results exactly, bit for bit, wherever only bit-certified
 /// kernels serve, which is every `Exact` run in every build; under
-/// `Fast`, an admitted hardware kernel may take a fused group
+/// `Fast`, an admitted kernel may take a map or a fused group
 /// within its envelope — and it only skips what the declared
 /// targets cannot observe and releases what later nodes cannot need.
 /// The tape stays the specification; the plan is a derived execution
@@ -140,7 +140,7 @@ pub struct Plan<E> {
     backward: bool,
     /// The numerics posture of this plan's runs: `Fast` engages the
     /// compiled backend chain, `Exact` computes on the reference
-    /// paths — the same bits as the default build, in every build.
+    /// paths — the interpreter's bits, in every build.
     numerics: Numerics,
 }
 

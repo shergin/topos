@@ -1,6 +1,7 @@
 use crate::backend::{MapTask, offered};
 
 use super::Differentiable;
+use super::fast;
 use super::gemm::GemmTask;
 use super::normalized::{BatchNormTask, Normalized};
 
@@ -129,6 +130,28 @@ pub trait Elementary: Differentiable {
     /// positions where the left side won; ties answer one.
     fn step(&self, threshold: &Self) -> Self;
 
+    /// Returns `operation` applied to `self` as the `Fast` posture
+    /// reads it: within the documented envelope of the exact method,
+    /// by a kernel shaped to vectorize where the element has one.
+    ///
+    /// It is the per-element twin of [`map`](Elementary::map). `map`
+    /// offers a whole buffer to the backend chain; this is what the
+    /// chain's in-process member computes for each element, and what
+    /// a function written by
+    /// [`Plan::emit_rust`](crate::Plan::emit_rust) from a `Fast` plan
+    /// calls inside its loops, where no buffer exists to offer.
+    ///
+    /// The default answers the exact method for every operation,
+    /// which is inside any envelope, so an element opts in by
+    /// overriding. `f32` and `f64` answer `Exp` and `Tanh` with
+    /// branch-free kernels several times faster than the reference
+    /// and within two units in the last place of it; every other
+    /// operation stays exact.
+    #[inline]
+    fn fast(&self, operation: MapOperation) -> Self {
+        exact(self, operation)
+    }
+
     /// Offers a matrix-multiplication task to the compiled backend
     /// chain: the acceleration seam.
     ///
@@ -176,6 +199,23 @@ pub trait Elementary: Differentiable {
     {
         let _ = task;
         None
+    }
+}
+
+/// Applies `operation` to `element` by its exact method: the
+/// reference reading of the map vocabulary, one element at a time.
+fn exact<E: Elementary>(element: &E, operation: MapOperation) -> E {
+    match operation {
+        MapOperation::Exp => element.exp(),
+        MapOperation::Ln => element.ln(),
+        MapOperation::Sqrt => element.sqrt(),
+        MapOperation::Tanh => element.tanh(),
+        MapOperation::Sin => element.sin(),
+        MapOperation::Cos => element.cos(),
+        MapOperation::Log1p => element.log1p(),
+        MapOperation::Expm1 => element.expm1(),
+        MapOperation::Erf => element.erf(),
+        MapOperation::ErfDerivative => element.erf_derivative(),
     }
 }
 
@@ -236,6 +276,22 @@ impl Elementary for f32 {
 
     fn step(&self, threshold: &Self) -> Self {
         if *self >= *threshold { 1.0 } else { 0.0 }
+    }
+
+    #[inline]
+    fn fast(&self, operation: MapOperation) -> Self {
+        match operation {
+            MapOperation::Exp => fast::exp_f32(*self),
+            MapOperation::Tanh => fast::tanh_f32(*self),
+            MapOperation::Ln
+            | MapOperation::Sqrt
+            | MapOperation::Sin
+            | MapOperation::Cos
+            | MapOperation::Log1p
+            | MapOperation::Expm1
+            | MapOperation::Erf
+            | MapOperation::ErfDerivative => exact(self, operation),
+        }
     }
 
     fn gemm(task: &GemmTask<'_, Self>) -> Option<Vec<Self>> {
@@ -306,6 +362,22 @@ impl Elementary for f64 {
         if *self >= *threshold { 1.0 } else { 0.0 }
     }
 
+    #[inline]
+    fn fast(&self, operation: MapOperation) -> Self {
+        match operation {
+            MapOperation::Exp => fast::exp_f64(*self),
+            MapOperation::Tanh => fast::tanh_f64(*self),
+            MapOperation::Ln
+            | MapOperation::Sqrt
+            | MapOperation::Sin
+            | MapOperation::Cos
+            | MapOperation::Log1p
+            | MapOperation::Expm1
+            | MapOperation::Erf
+            | MapOperation::ErfDerivative => exact(self, operation),
+        }
+    }
+
     fn gemm(task: &GemmTask<'_, Self>) -> Option<Vec<Self>> {
         offered(task)
     }
@@ -318,3 +390,7 @@ impl Elementary for f64 {
         offered(task)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/elementary_tests.rs"]
+mod tests;

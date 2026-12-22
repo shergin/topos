@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use static_assertions::assert_impl_all;
 
-use crate::backend::MapTask;
+use crate::backend::{Backend, Formula, MapTask, admitted};
 
 use super::elementary::MapOperation;
 use super::gemm;
@@ -830,6 +830,17 @@ impl<Element: Elementary> Tensor<Element> {
                     layout,
                 },
             };
+        }
+        // A constant, or a view with no buffer worth offering, maps
+        // element by element. Where the posture admits the chain's
+        // in-process member, each element takes the reading that
+        // member would have given it. In a build where no hardware
+        // backend serves maps, a map therefore answers the same bits
+        // whatever storage its operand has; with one compiled, a
+        // buffer it takes may differ from a view it never sees,
+        // within the envelope.
+        if admitted(Backend::Vector, Formula::Map) {
+            return self.map(|element| element.fast(operation));
         }
         self.map(fallback)
     }

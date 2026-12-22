@@ -34,11 +34,16 @@ fn chains_declare_the_measured_orders() {
         Formula::Gemm.chain(Precision::F64),
         &[Backend::Accelerate, Backend::Cuda, Backend::Simd]
     );
+    // The vector rung ends both map chains: it serves any length, so
+    // it stands behind every thresholded hardware rung.
     assert_eq!(
         Formula::Map.chain(Precision::F32),
-        &[Backend::Metal, Backend::Accelerate]
+        &[Backend::Metal, Backend::Accelerate, Backend::Vector]
     );
-    assert_eq!(Formula::Map.chain(Precision::F64), &[Backend::Accelerate]);
+    assert_eq!(
+        Formula::Map.chain(Precision::F64),
+        &[Backend::Accelerate, Backend::Vector]
+    );
     // The first composed formula with a task face: vDSP takes the
     // whole normalization at either precision.
     for precision in Precision::ALL {
@@ -46,6 +51,32 @@ fn chains_declare_the_measured_orders() {
             Formula::BatchNormTraining.chain(*precision),
             &[Backend::Accelerate]
         );
+    }
+}
+
+#[test]
+fn the_vector_rung_ends_both_map_chains() {
+    // It has no threshold, so anything behind it would never be
+    // offered a buffer: it must be last, at both precisions.
+    assert!(Backend::ALL.contains(&Backend::Vector));
+    for precision in Precision::ALL {
+        let chain = Formula::Map.chain(*precision);
+        assert_eq!(chain.last(), Some(&Backend::Vector), "{precision:?}");
+        assert_eq!(
+            chain
+                .iter()
+                .filter(|&&backend| backend == Backend::Vector)
+                .count(),
+            1
+        );
+    }
+    for formula in Formula::ALL {
+        if *formula == Formula::Map {
+            continue;
+        }
+        for precision in Precision::ALL {
+            assert!(!formula.chain(*precision).contains(&Backend::Vector));
+        }
     }
 }
 

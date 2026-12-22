@@ -1,4 +1,4 @@
-use crate::{Entry, Symbol, Tape, Tensor};
+use crate::{Entry, Numerics, Symbol, Tape, Tensor};
 
 /// Asserts the closure contract for one recorded graph: the gradients
 /// `differentiate` records must reproduce `Run::backward`
@@ -573,7 +573,19 @@ fn a_recorded_training_loop_matches_the_engine_bitwise() {
     // engine's backward, the other through a compiled
     // `[loss, gradients...]` forward-only plan and
     // `recorded_gradients` — every generation's parameters must agree
-    // bit for bit, because both loops fold the same arithmetic.
+    // bit for bit, because both loops fold the same arithmetic. The
+    // claim holds per posture: both routes run under the same one,
+    // and each posture is checked, since `Fast` takes the vector
+    // kernels for the `tanh` and the softmax's `exp` on both routes.
+    for numerics in [Numerics::Exact, Numerics::Fast] {
+        train_both_routes(numerics);
+    }
+}
+
+/// Trains the engine route and the recorded route side by side under
+/// `numerics` and asserts their parameters agree bitwise at every
+/// step.
+fn train_both_routes(numerics: Numerics) {
     let build = |tape: &Tape<f64>| {
         let x = tape.input(varied([4, 3], 1));
         let weights = tape.parameter(varied([3, 4], 2));
@@ -592,18 +604,23 @@ fn a_recorded_training_loop_matches_the_engine_bitwise() {
     let engine_tape = Tape::new();
     let (engine_x, engine_params, engine_loss) = build(&engine_tape);
     let engine_network = engine_tape.into_network();
+    let engine_plan = engine_network
+        .entry([engine_loss])
+        .backward()
+        .numerics(numerics)
+        .lower();
     let recorded_tape = Tape::new();
     let (recorded_x, recorded_params, recorded_loss) = build(&recorded_tape);
     let adjoints = recorded_tape.differentiate(recorded_loss, recorded_params.iter().copied());
     let recorded_network = recorded_tape.into_network();
-    let plan = recorded_network.compile(Entry::roots(adjoints.roots()));
+    let plan = recorded_network.compile(Entry::roots(adjoints.roots()).numerics(numerics));
 
     let mut engine_state = engine_network.parameters();
     let mut recorded_state = recorded_network.parameters();
     for step in 0..12 {
         let batch = varied([4, 3], 10 + step);
 
-        let engine_run = engine_network.forward(&engine_state, [(engine_x, batch.clone())]);
+        let engine_run = engine_plan.forward(&engine_state, [(engine_x, batch.clone())]);
         let engine_gradients = engine_run.backward(engine_loss).parameters(&engine_state);
         engine_state = engine_state.step(&engine_gradients, |parameter, gradient| {
             parameter.clone() - gradient.clone() * Tensor::filled(gradient.shape(), 0.05)
@@ -623,7 +640,11 @@ fn a_recorded_training_loop_matches_the_engine_bitwise() {
                 .iter()
                 .zip(recorded_payload.to_vec())
             {
-                assert_eq!(engine.to_bits(), recorded.to_bits(), "step {step}");
+                assert_eq!(
+                    engine.to_bits(),
+                    recorded.to_bits(),
+                    "{numerics:?} step {step}"
+                );
             }
         }
     }

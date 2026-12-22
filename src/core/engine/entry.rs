@@ -104,10 +104,11 @@ impl Entry {
 
     /// Chooses the numerics posture of the plan's runs.
     /// [`Numerics::Fast`] — the default — engages the compiled backend
-    /// chain above its cost thresholds; [`Numerics::Exact`] makes the
-    /// chain decline every task, so runs compute on the built-in
-    /// reference paths, bit-identical to the default build in every
-    /// build. Reordering float math is always this labeled choice,
+    /// chain: hardware kernels above their cost thresholds, and in
+    /// every build the crate's own vector kernels for `exp` and
+    /// `tanh` maps. [`Numerics::Exact`] makes the chain decline every
+    /// task, so runs compute on the built-in reference paths, the
+    /// interpreter's bits in every build. Reordering float math is always this labeled choice,
     /// never a silent effect of a feature flag — and an `Exact` and a
     /// `Fast` plan over the same network make the two results
     /// comparable in one process.

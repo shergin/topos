@@ -52,6 +52,28 @@ fn the_matrix_pins_every_hardware_row() {
 }
 
 #[test]
+fn the_vector_row_is_the_map_cell_alone() {
+    // The crate's own kernels approximate, so the map cell is the
+    // envelope at both precisions; every other cell is absent.
+    for formula in Formula::ALL {
+        let cell = Backend::Vector.coverage(*formula);
+        if *formula == Formula::Map {
+            assert_eq!(
+                cell,
+                Coverage::Serves {
+                    fidelity: Fidelity::Envelope,
+                    precisions: Precision::ALL,
+                }
+            );
+            assert!(cell.meets(Fidelity::Envelope));
+            assert!(!cell.meets(Fidelity::BitIdentical));
+        } else {
+            assert_eq!(cell, Coverage::Absent, "{formula:?}");
+        }
+    }
+}
+
+#[test]
 fn fused_cells_name_how_they_honor_a_bit_identity_demand() {
     // The reduce-window walk answers the reference bits outright in
     // every build — the one absolute cell. The window product and
@@ -125,6 +147,7 @@ fn dispatch_names_each_execution_context() {
         Backend::Metal,
         Backend::Cuda,
         Backend::Simd,
+        Backend::Vector,
     ] {
         assert_eq!(backend.dispatch(), Dispatch::Offered);
     }

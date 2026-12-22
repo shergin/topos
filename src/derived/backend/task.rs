@@ -10,6 +10,7 @@ use super::formula::{Formula, Precision};
 use super::metal;
 #[cfg(feature = "simd")]
 use super::simd;
+use super::vector;
 
 /// A buffer task the chain can be offered: a formula's run-time
 /// face, carried by the task type itself.
@@ -121,10 +122,8 @@ impl Task for MapTask<'_, f32> {
             Backend::Metal => metal::map_f32(self.operation, self.elements),
             #[cfg(all(feature = "accelerate", target_os = "macos"))]
             Backend::Accelerate => accelerate::map_f32(self.operation, self.elements),
-            _ => {
-                let _ = (self.operation, self.elements);
-                None
-            }
+            Backend::Vector => vector::map(self.operation, self.elements),
+            _ => None,
         }
     }
 }
@@ -139,10 +138,8 @@ impl Task for MapTask<'_, f64> {
         match backend {
             #[cfg(all(feature = "accelerate", target_os = "macos"))]
             Backend::Accelerate => accelerate::map_f64(self.operation, self.elements),
-            _ => {
-                let _ = (self.operation, self.elements);
-                None
-            }
+            Backend::Vector => vector::map(self.operation, self.elements),
+            _ => None,
         }
     }
 }

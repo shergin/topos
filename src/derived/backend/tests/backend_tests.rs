@@ -9,6 +9,7 @@ fn all_lists_every_implementer() {
             Backend::Metal,
             Backend::Cuda,
             Backend::Simd,
+            Backend::Vector,
             Backend::Fused,
             Backend::StableHlo
         ]

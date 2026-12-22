@@ -15,6 +15,14 @@ use super::coverage::Fidelity;
 /// above their per-task thresholds, which are cost heuristics inside
 /// this posture, never correctness boundaries.
 ///
+/// One chain member is in every build: the crate's own vector
+/// kernels serve `exp` and `tanh` maps under `Fast`, several times
+/// faster than the scalar reference and within two units in the last
+/// place of it. So `Fast` and `Exact` differ in the default build
+/// too, wherever a run takes an exponential or a hyperbolic tangent
+/// of a buffer — an activation, a softmax, a cross-entropy — and
+/// agree bit for bit everywhere else.
+///
 /// The posture is a value, not a build flag: it rides an
 /// [`Entry`](crate::Entry) onto every executor's runs — interpreted
 /// or lowered — so an exact oracle result and a fast result are
@@ -30,7 +38,9 @@ pub enum Numerics {
     /// Only bit-certified kernels serve: the reference bits, the
     /// same in every build.
     Exact,
-    /// The compiled backend chain above its cost thresholds.
+    /// The compiled backend chain: hardware kernels above their cost
+    /// thresholds, and the crate's own vector kernels for `exp` and
+    /// `tanh` maps in every build.
     #[default]
     Fast,
 }

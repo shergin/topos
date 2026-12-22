@@ -1,6 +1,8 @@
-use crate::{BatchNormTask, GemmTask, MapOperation};
+use crate::{BatchNormTask, GemmTask, MapOperation, Tensor};
 
-use super::{Formula, MapTask, Numerics, NumericsScope, Precision, offered};
+use super::{
+    Backend, Formula, MapTask, Numerics, NumericsScope, Precision, Service, admitted, offered,
+};
 
 /// A square extent whose product's `2 * m * n * k` flops reach every
 /// backend's gemm threshold (the highest is metal's `1 << 25`,
@@ -126,4 +128,65 @@ fn the_exact_posture_admits_no_envelope_kernel() {
     assert_eq!(offered(&task), None);
     let elements = vec![0.5_f32; MAP_LENGTH];
     assert_eq!(offered(&MapTask::new(MapOperation::Tanh, &elements)), None);
+}
+
+/// A dense `f32` map operand short enough that no hardware backend's
+/// threshold is reached in any build, so only the vector rung can
+/// serve it.
+fn small_dense() -> Tensor<f32> {
+    Tensor::new(
+        [6, 8],
+        (0..48)
+            .map(|index| (index as f32 - 24.0) / 8.0)
+            .collect::<Vec<_>>(),
+    )
+}
+
+#[test]
+fn the_fast_posture_serves_a_small_map_on_the_vector_rung() {
+    let operand = small_dense();
+    let (_, services) = Backend::tallied(|| operand.tanh());
+    assert_eq!(
+        services,
+        vec![Service {
+            formula: Formula::Map,
+            precision: Precision::F32,
+            backend: Some(Backend::Vector),
+            count: 1,
+        }]
+    );
+}
+
+#[test]
+fn the_exact_posture_computes_a_small_map_on_the_reference_path() {
+    let operand = small_dense();
+    let (_, services) = Backend::tallied(|| Numerics::exactly(|| operand.tanh()));
+    assert_eq!(
+        services,
+        vec![Service {
+            formula: Formula::Map,
+            precision: Precision::F32,
+            backend: None,
+            count: 1,
+        }]
+    );
+}
+
+#[test]
+fn admission_follows_the_posture() {
+    assert!(admitted(Backend::Vector, Formula::Map));
+    {
+        let _scope = NumericsScope::enter(Numerics::Exact);
+        assert!(!admitted(Backend::Vector, Formula::Map));
+        // A nested `Fast` scope admits again, and dropping it restores
+        // the enclosing `Exact`.
+        {
+            let _inner = NumericsScope::enter(Numerics::Fast);
+            assert!(admitted(Backend::Vector, Formula::Map));
+        }
+        assert!(!admitted(Backend::Vector, Formula::Map));
+    }
+    assert!(admitted(Backend::Vector, Formula::Map));
+    // A formula the vector rung does not cover is never admitted.
+    assert!(!admitted(Backend::Vector, Formula::Gemm));
 }

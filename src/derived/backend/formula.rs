@@ -94,12 +94,15 @@ impl Formula {
             // Metal leads the map chain, the reverse of the gemm
             // order: the measured crossover has the GPU ahead of
             // vForce from 512k elements, and its size gate hands
-            // everything smaller to Accelerate behind it. The CPU
-            // rungs end the map chains early: `matrixmultiply` is
-            // GEMM-only, and a cuda map would be PCIe-bound.
+            // everything smaller to Accelerate behind it.
+            // `matrixmultiply` is GEMM-only, and a cuda map would be
+            // PCIe-bound, so the crate's own vector kernels end the
+            // chain: they have no threshold and take whatever the
+            // hardware declined, and everything in a build without
+            // any.
             Formula::Map => match precision {
-                Precision::F32 => &[Backend::Metal, Backend::Accelerate],
-                Precision::F64 => &[Backend::Accelerate],
+                Precision::F32 => &[Backend::Metal, Backend::Accelerate, Backend::Vector],
+                Precision::F64 => &[Backend::Accelerate, Backend::Vector],
             },
             // The first composed formula with a task face: vDSP takes
             // the whole normalization in one offer. The CPU rungs

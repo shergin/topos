@@ -3,6 +3,7 @@ mod differentiable;
 mod element;
 mod elementary;
 mod erf;
+mod fast;
 // Reachable for the `reference` facade's re-exports.
 pub(crate) mod gemm;
 mod layout;

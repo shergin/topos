@@ -30,7 +30,7 @@ impl Manifest for Fused {
             // through the same payload operations the rules make, so
             // the chain's own admission keeps `Exact` runs on the
             // reference and the envelope enters only through an
-            // admitted hardware kernel under `Fast`.
+            // admitted kernel under `Fast`.
             Formula::BatchNormTraining => Coverage::Serves {
                 fidelity: Fidelity::Composed,
                 precisions: Precision::ALL,

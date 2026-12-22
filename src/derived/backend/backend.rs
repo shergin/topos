@@ -11,6 +11,7 @@ use super::metal::Metal;
 use super::service::{self, Service};
 use super::simd::Simd;
 use super::stablehlo::StableHlo;
+use super::vector::Vector;
 
 // Entry-time thread-safety contract; the anchor rationale is
 // documented in `network.rs`.
@@ -19,8 +20,8 @@ assert_impl_all!(BackendUnavailable: Send, Sync);
 
 /// The implementers of named formulas: everything that can serve
 /// work faster than the reference paths, in LLVM's sense of the
-/// word — hardware kernel providers, the crate's own fused kernels,
-/// and the translation library alike.
+/// word — hardware kernel providers, the crate's own vector and
+/// fused kernels, and the translation library alike.
 ///
 /// Variants name concrete implementations, so a future implementer
 /// arrives as a new variant, never as a broadening of an existing
@@ -59,6 +60,15 @@ pub enum Backend {
     /// platform — the portable rung for Linux and everyone else,
     /// and mop-up behind the Apple backends on macOS.
     Simd,
+    /// The crate's own envelope kernels for whole-buffer maps:
+    /// branch-free `exp` and `tanh` the compiler vectorizes, several
+    /// times faster than the scalar reference and within two units
+    /// in the last place of it. Safe Rust in every build, with no
+    /// feature; it ends the map chains, so it serves whatever a
+    /// hardware backend declines and everything where none is
+    /// compiled. It is what makes the `Fast` posture differ from the
+    /// reference bits in the default build.
+    Vector,
     /// The crate's own fused kernels for composed formulas, elected
     /// onto plans at compile time and executing in-process through
     /// the payload seam — `windowed_product` today. Always compiled,
@@ -81,6 +91,7 @@ impl Backend {
         Backend::Metal,
         Backend::Cuda,
         Backend::Simd,
+        Backend::Vector,
         Backend::Fused,
         Backend::StableHlo,
     ];
@@ -99,6 +110,7 @@ impl Backend {
             Backend::Metal => Metal::coverage(formula),
             Backend::Cuda => Cuda::coverage(formula),
             Backend::Simd => Simd::coverage(formula),
+            Backend::Vector => Vector::coverage(formula),
             Backend::Fused => Fused::coverage(formula),
             Backend::StableHlo => StableHlo::coverage(formula),
         }
@@ -135,6 +147,7 @@ impl Backend {
             Backend::Metal => Metal::DISPATCH,
             Backend::Cuda => Cuda::DISPATCH,
             Backend::Simd => Simd::DISPATCH,
+            Backend::Vector => Vector::DISPATCH,
             Backend::Fused => Fused::DISPATCH,
             Backend::StableHlo => StableHlo::DISPATCH,
         }
@@ -153,6 +166,7 @@ impl Backend {
             Backend::Metal => Metal::compiled(),
             Backend::Cuda => Cuda::compiled(),
             Backend::Simd => Simd::compiled(),
+            Backend::Vector => Vector::compiled(),
             Backend::Fused => Fused::compiled(),
             Backend::StableHlo => StableHlo::compiled(),
         }
@@ -171,6 +185,7 @@ impl Backend {
             Backend::Metal => Metal::status(),
             Backend::Cuda => Cuda::status(),
             Backend::Simd => Simd::status(),
+            Backend::Vector => Vector::status(),
             Backend::Fused => Fused::status(),
             Backend::StableHlo => StableHlo::status(),
         }

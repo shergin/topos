@@ -1,6 +1,8 @@
 use std::ops::{Add, Mul};
 
-use crate::{BatchNormTask, Elementary, GemmTask, MapOperation, Shape, Tape, Tensor, init};
+use crate::{
+    BatchNormTask, Elementary, GemmTask, MapOperation, Numerics, Shape, Tape, Tensor, init,
+};
 
 use super::{
     batch_norm_f32, batch_norm_f64, executed_f32, executed_f64, gemm_f32, map_f32, map_f64,
@@ -284,19 +286,37 @@ fn tensor_maps_route_contiguous_buffers_and_fall_back_on_views() {
         assert!((actual - expected).abs() <= 4.0 * f32::EPSILON * (1.0 + expected.abs()));
     }
 
-    // A transposed view is not contiguous, so it takes the scalar
-    // path: bitwise-identical to libm, proving the fallback.
+    // A transposed view is not contiguous and spans its whole buffer,
+    // so no buffer is offered: it maps element by element. Under the
+    // ambient `Fast` posture each element takes the vector rung's
+    // reading, not vForce's; inside `Numerics::exactly` it is
+    // bitwise-identical to libm, proving the fallback.
     let transposed = tensor.transpose();
-    let scalar: Vec<u32> = transposed
-        .to_vec()
-        .iter()
-        .map(|element| element.tanh().to_bits())
-        .collect();
     let through_map: Vec<u32> = transposed
         .tanh()
         .to_vec()
         .iter()
         .map(|element| element.to_bits())
+        .collect();
+    let fast: Vec<u32> = transposed
+        .to_vec()
+        .iter()
+        .map(|element| element.fast(MapOperation::Tanh).to_bits())
+        .collect();
+    assert_eq!(fast, through_map);
+
+    let through_map: Vec<u32> = Numerics::exactly(|| {
+        transposed
+            .tanh()
+            .to_vec()
+            .iter()
+            .map(|element| element.to_bits())
+            .collect()
+    });
+    let scalar: Vec<u32> = transposed
+        .to_vec()
+        .iter()
+        .map(|element| Elementary::tanh(element).to_bits())
         .collect();
     assert_eq!(scalar, through_map);
 }

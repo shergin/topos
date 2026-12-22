@@ -8,8 +8,9 @@
 //! every member may still decline (thresholds, stride mappings,
 //! device presence). The oracle defines *is* — the reference paths
 //! are the substrate every decline falls to, in every build; on a
-//! build without backend features every offer answers `None`, the
-//! seam's fixed point, not dead code. Each task type carries its
+//! build without backend features the one member is the crate's own
+//! vector kernels, which serve `exp` and `tanh` maps, and every
+//! other offer answers `None`, the seam's fixed point. Each task type carries its
 //! formula and precision through the crate-internal `Task` contract,
 //! so a task can only walk its own chain. Everything here exists in
 //! every build: interrogating the stack never needs a `cfg`.
@@ -38,6 +39,7 @@ mod task;
 mod operand;
 mod simd;
 mod stablehlo;
+mod vector;
 
 pub use backend::{Backend, BackendUnavailable};
 pub use coverage::{Coverage, Dispatch, Fidelity};
@@ -59,9 +61,8 @@ use task::Task;
 /// current posture demands, so `Exact` excludes every envelope
 /// kernel and would admit a bit-certified one.
 pub(crate) fn offered<T: Task>(task: &T) -> Option<T::Product> {
-    let required = numerics::current().fidelity();
     for &backend in T::FORMULA.chain(T::PRECISION) {
-        if !backend.coverage(T::FORMULA).meets(required) {
+        if !admitted(backend, T::FORMULA) {
             continue;
         }
         if let Some(product) = task.offer(backend) {
@@ -71,6 +72,16 @@ pub(crate) fn offered<T: Task>(task: &T) -> Option<T::Product> {
     }
     service::note(T::FORMULA, T::PRECISION, None);
     None
+}
+
+/// Returns whether the current posture admits `backend` for
+/// `formula`: its declared fidelity meets the fidelity the posture
+/// demands. It is the one admission rule, shared by the chain walk
+/// and by the payload paths that have no buffer to offer.
+pub(crate) fn admitted(backend: Backend, formula: Formula) -> bool {
+    backend
+        .coverage(formula)
+        .meets(numerics::current().fidelity())
 }
 
 #[cfg(test)]
