@@ -7,11 +7,13 @@
 //! fast path, run the reference, assert bit equality.
 //!
 //! [`multiply`] is the slice-path matrix multiplication every
-//! [`Elementary::gemm`](crate::Elementary::gemm) hook must reproduce.
-//! The three `composed_*` formulas are the recorded-order references
-//! behind the fused executors on [`Tensor`](crate::Tensor).
+//! [`Elementary::gemm`](crate::Elementary::gemm) hook must reproduce,
+//! and [`multiply_into`] is the same kernel over a buffer the caller
+//! owns, for callers that must not allocate. The three
+//! `composed_*` formulas are the recorded-order references behind the
+//! fused executors on [`Tensor`](crate::Tensor).
 
-pub use crate::payload::gemm::multiply;
+pub use crate::payload::gemm::{multiply, multiply_into};
 pub use crate::payload::recordable::{
     composed_batch_norm, composed_max_pool, composed_windowed_patches,
 };

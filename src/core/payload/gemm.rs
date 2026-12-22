@@ -12,13 +12,25 @@
 //! There is no explicit SIMD and no dispatch to special instructions
 //! here; the loops are shaped so the compiler's auto-vectorizer is
 //! *allowed* to emit them. Every output element owns an independent
-//! accumulator and the hot loop runs over plain slices, so
-//! vectorizing across columns reorders no floating-point sum —
-//! vectorization stays legal under strict IEEE semantics, with no
-//! fast math and no loss of the bit parity above. On aarch64 the
-//! contiguous arm compiles to unrolled NEON multiply/add over the
-//! output row, which is why `f32` measures at twice the `f64` rate:
-//! four lanes per vector register instead of two.
+//! accumulator, so vectorizing across columns reorders no
+//! floating-point sum — vectorization stays legal under strict IEEE
+//! semantics, with no fast math and no loss of the bit parity above.
+//!
+//! The kernel carries a *tile* of adjacent output columns through the
+//! whole inner axis at once. The tile is a fixed-size array, which
+//! the compiler keeps in vector registers; a row of accumulators in a
+//! buffer would instead be loaded and stored at every inner step,
+//! and that traffic, not the arithmetic, is what bounds a small
+//! product. A tile reads the right operand in a narrow strip from
+//! top to bottom, so once that operand's rows are far apart the
+//! kernel streams them whole instead, one accumulator row at a time.
+//! The two walks differ in memory access alone and answer the same
+//! bits.
+//!
+//! The same kernel serves the interpreter through [`multiply`] and
+//! callers that own their buffers through [`multiply_into`], so every
+//! reading of a product shares one accumulation order by
+//! construction.
 
 use super::Differentiable;
 
@@ -126,49 +138,192 @@ impl<'buffers, Element> GemmTask<'buffers, Element> {
     }
 }
 
-/// It computes a task's product into a contiguous row-major buffer.
+/// The widest accumulator tile: how many adjacent output columns the
+/// kernel carries through the inner axis at once.
 ///
-/// The loops walk output rows with one independent accumulator per
-/// element, folding inner steps in ascending order, so the
-/// per-element summation matches the logical path bit for bit; when
-/// the right operand's rows are contiguous the inner loop runs over
-/// plain slices and vectorizes.
+/// The width has to be a compile-time constant for the tile to live
+/// in registers: with a run-time width the compiler keeps the
+/// accumulators on the stack and reloads them at every inner step.
+/// Thirty-two `f32` lanes fill eight 128-bit registers, which is
+/// about what one floating-point add's latency keeps in flight; the
+/// figure was measured on NEON.
+const TILE: usize = 32;
+
+/// The furthest apart, in bytes, two consecutive rows of the right
+/// operand may sit for the kernel to tile.
+///
+/// A tile steps down the right operand one row per inner step. Up to
+/// a 4 KiB step the tiled walk won at every shape measured. Just past
+/// it a single-row product loses a quarter to a third at row widths
+/// that are not a multiple of the tile, and from 8 KiB on tiling
+/// never wins: reading whole rows in order is twice as fast there and
+/// seven times at 16 KiB. The bound is a cost heuristic and never a
+/// correctness boundary.
+const STEP_LIMIT: usize = 4096;
+
+/// Computes a task's product into a fresh contiguous row-major
+/// buffer.
+///
+/// It is [`multiply_into`] over a buffer it allocates, and is
+/// published through [`reference`](crate::reference) as the bitwise
+/// oracle an out-of-tree element's `gemm` hook is differentially
+/// tested against.
+pub fn multiply<Element: Differentiable>(task: &GemmTask<'_, Element>) -> Vec<Element> {
+    let mut product = vec![Element::zero(); task.m * task.n];
+    multiply_into(task, &mut product);
+    product
+}
+
+/// Computes a task's product into `product`, a contiguous row-major
+/// `[m, n]` buffer, without allocating.
+///
+/// Every output element owns one accumulator that folds its terms in
+/// ascending inner-index order, seeded from the first term, so the
+/// per-element summation matches the logical path bit for bit. The
+/// accumulators travel in tiles of adjacent columns held in
+/// registers, and the tile is as wide as the product allows, up to
+/// thirty-two columns.
 ///
 /// The dot-product form was rejected on purpose: with reassociation
 /// forbidden by bit parity, a single accumulator over the inner axis
 /// is a serial dependency chain the compiler can neither vectorize
-/// nor pipeline, while per-column accumulators keep every update
-/// independent.
+/// nor pipeline, while a tile of per-column accumulators keeps every
+/// update independent.
 ///
-/// It is published through [`reference`](crate::reference) as the
-/// bitwise oracle an out-of-tree element's `gemm` hook is
-/// differentially tested against.
-pub fn multiply<Element: Differentiable>(task: &GemmTask<'_, Element>) -> Vec<Element> {
-    let mut accumulators = Vec::with_capacity(task.m * task.n);
-    for row in 0..task.m {
-        let a_row_start = row * task.a_strides[0];
-        // Seed the output row with the first term of every product:
-        // a generic element has no zero to start from, and a float
-        // zero would break parity — `0.0 + -0.0` answers `+0.0`, so
-        // a zero-seeded accumulator flips the sign of an all
-        // negative-zero sum that the logical path keeps negative.
-        // Terms promote into the element's declared `Accumulator`
-        // (its own type for the IEEE singles) and demote once below.
-        let a_first = task.a[a_row_start].promote();
-        seed_row(&mut accumulators, &a_first, task);
-        // The freshly seeded suffix of the buffer is this row's
-        // vector of accumulators.
-        let output = &mut accumulators[row * task.n..];
-        for step in 1..task.k {
-            let a_value = task.a[a_row_start + step * task.a_strides[1]].promote();
-            accumulate_row(output, &a_value, task, step);
-        }
+/// The one exception to "without allocating" is a right operand whose
+/// consecutive rows sit more than 4 KiB apart: the kernel then
+/// streams that operand row by row through one row of accumulators,
+/// which it allocates. That is a right operand of more than a
+/// thousand `f32` columns.
+///
+/// # Panics
+/// Panics if `product` does not hold exactly `m * n` elements.
+pub fn multiply_into<Element: Differentiable>(
+    task: &GemmTask<'_, Element>,
+    product: &mut [Element],
+) {
+    assert_eq!(
+        product.len(),
+        task.m * task.n,
+        "the product buffer must hold `m * n` elements"
+    );
+    if task.b_strides[0].saturating_mul(size_of::<Element>()) > STEP_LIMIT {
+        return streamed(task, product);
     }
-    accumulators.into_iter().map(Element::demote).collect()
+    match task.n {
+        TILE.. => tiled::<Element, TILE>(task, product),
+        16.. => tiled::<Element, 16>(task, product),
+        8.. => tiled::<Element, 8>(task, product),
+        4.. => tiled::<Element, 4>(task, product),
+        2.. => tiled::<Element, 2>(task, product),
+        _ => tiled::<Element, 1>(task, product),
+    }
 }
 
-/// It appends one seed row, `a_first * b[0, column]` per column, to
-/// the accumulator buffer.
+/// Computes the product in tiles of `WIDTH` adjacent columns; the
+/// caller guarantees `WIDTH <= n`.
+///
+/// Tiles are the outer loop and rows the inner one, so the strip of
+/// the right operand a tile reads stays in cache for every row that
+/// multiplies against it.
+fn tiled<Element: Differentiable, const WIDTH: usize>(
+    task: &GemmTask<'_, Element>,
+    product: &mut [Element],
+) {
+    for start in (0..task.n).step_by(WIDTH) {
+        // The last tile backs up to end flush with the row instead of
+        // narrowing. The columns it shares with the tile before are
+        // computed twice to the same bits, because every column is a
+        // pure function of the operands; that costs less than a
+        // narrower tile, whose time is bound by the inner axis, not
+        // by its width.
+        let column = start.min(task.n - WIDTH);
+        for row in 0..task.m {
+            let tile = accumulated::<Element, WIDTH>(task, row, column);
+            let output = &mut product[row * task.n + column..][..WIDTH];
+            for (element, total) in output.iter_mut().zip(tile) {
+                *element = Element::demote(total);
+            }
+        }
+    }
+}
+
+/// Returns the accumulated totals of output row `row` for the `WIDTH`
+/// columns starting at `column`.
+///
+/// The tile is seeded with the first term of every product: a generic
+/// element has no zero to start from, and a float zero would break
+/// parity — `0.0 + -0.0` answers `+0.0`, so a zero-seeded accumulator
+/// flips the sign of an all negative-zero sum that the logical path
+/// keeps negative. Terms promote into the element's declared
+/// `Accumulator` (its own type for the IEEE singles) and the caller
+/// demotes each total once.
+///
+/// When the right operand's rows are contiguous the inner loop runs
+/// over a plain slice and vectorizes; a strided right operand (a
+/// transposed one, most often) reads each lane through the stride,
+/// which is the measured cost of that case.
+#[inline]
+fn accumulated<Element: Differentiable, const WIDTH: usize>(
+    task: &GemmTask<'_, Element>,
+    row: usize,
+    column: usize,
+) -> [Element::Accumulator; WIDTH] {
+    let a_row_start = row * task.a_strides[0];
+    let a_first = task.a[a_row_start].promote();
+    if task.b_strides[1] == 1 {
+        let b_row = &task.b[column..][..WIDTH];
+        let mut tile: [Element::Accumulator; WIDTH] =
+            std::array::from_fn(|lane| a_first.clone() * b_row[lane].promote());
+        for step in 1..task.k {
+            let a_value = task.a[a_row_start + step * task.a_strides[1]].promote();
+            let b_row = &task.b[step * task.b_strides[0] + column..][..WIDTH];
+            for (total, b_element) in tile.iter_mut().zip(b_row) {
+                *total = total.clone() + a_value.clone() * b_element.promote();
+            }
+        }
+        return tile;
+    }
+    let b_column_start = column * task.b_strides[1];
+    let mut tile: [Element::Accumulator; WIDTH] = std::array::from_fn(|lane| {
+        a_first.clone() * task.b[b_column_start + lane * task.b_strides[1]].promote()
+    });
+    for step in 1..task.k {
+        let a_value = task.a[a_row_start + step * task.a_strides[1]].promote();
+        let b_start = step * task.b_strides[0] + b_column_start;
+        for (lane, total) in tile.iter_mut().enumerate() {
+            *total = total.clone()
+                + a_value.clone() * task.b[b_start + lane * task.b_strides[1]].promote();
+        }
+    }
+    tile
+}
+
+/// Computes the product one output row at a time, folding whole rows
+/// of the right operand into a row of accumulators: the walk for a
+/// right operand too widely spaced to tile.
+///
+/// It reads the right operand in order, once per output row, which is
+/// what the hardware prefetches best; the accumulator row lives in a
+/// buffer and is loaded and stored at every inner step.
+fn streamed<Element: Differentiable>(task: &GemmTask<'_, Element>, product: &mut [Element]) {
+    let mut accumulators: Vec<Element::Accumulator> = Vec::with_capacity(task.n);
+    for (row, output) in product.chunks_exact_mut(task.n).enumerate() {
+        let a_row_start = row * task.a_strides[0];
+        let a_first = task.a[a_row_start].promote();
+        seed_row(&mut accumulators, &a_first, task);
+        for step in 1..task.k {
+            let a_value = task.a[a_row_start + step * task.a_strides[1]].promote();
+            accumulate_row(&mut accumulators, &a_value, task, step);
+        }
+        for (element, total) in output.iter_mut().zip(accumulators.drain(..)) {
+            *element = Element::demote(total);
+        }
+    }
+}
+
+/// Appends one seed row, `a_first * b[0, column]` per column, to the
+/// accumulator buffer.
 fn seed_row<Element: Differentiable>(
     accumulators: &mut Vec<Element::Accumulator>,
     a_first: &Element::Accumulator,
@@ -188,14 +343,8 @@ fn seed_row<Element: Differentiable>(
     );
 }
 
-/// It folds one inner step into an accumulator row:
+/// Folds one inner step into an accumulator row:
 /// `output[column] += a_value * b[step, column]` for every column.
-///
-/// The contiguous arm hands the compiler two plain slices — the
-/// accumulators and the operand row — and is the loop that
-/// auto-vectorizes; the strided arm (a transposed right operand,
-/// most often) reads through the stride and stays scalar, which is
-/// the measured cost of that case.
 fn accumulate_row<Element: Differentiable>(
     output: &mut [Element::Accumulator],
     a_value: &Element::Accumulator,
