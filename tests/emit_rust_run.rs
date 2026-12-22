@@ -1,7 +1,14 @@
 //! The run half of the Rust emission suite: the functions checked in
-//! under `tests/emitted/` are compiled into this target and must
-//! return, bit for bit, what `Network::forward` computes for the same
-//! sources and inputs.
+//! under `tests/emitted/` are compiled into this target and held to
+//! the plan postures they were emitted from.
+//!
+//! A function emitted from an `Exact` plan must return, bit for bit,
+//! what `Network::forward`, the exact plan run, and the reverse mode
+//! compute. A function emitted from a `Fast` plan (the `_fast` files,
+//! written for every case with maps) must return, bit for bit, what a
+//! `Fast` run of the same plan computes in a build with no hardware
+//! map backend, and in every build stay near `Network::forward`, with
+//! a bound pinned per case from a measurement.
 //!
 //! Every case runs over several input vectors, among them one seeded
 //! with infinities, NaNs, and signed zeros, and over two parameter
@@ -33,7 +40,15 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/mlp_tanh_batch_fast.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
         "/tests/emitted/elementwise.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/elementwise_fast.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -45,11 +60,23 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/inputs_only_fast.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
         "/tests/emitted/scalars.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/scalars_fast.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
         "/tests/emitted/wide.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/wide_fast.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -58,6 +85,10 @@ mod emitted {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/emitted/reductions.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/reductions_fast.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -77,7 +108,15 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/heads_fast.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
         "/tests/emitted/embedding.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/embedding_fast.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -89,7 +128,15 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/folds_fast.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
         "/tests/emitted/degenerate.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/degenerate_fast.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -106,21 +153,40 @@ use topos::{Parameters, Plan, Sources, Tensor};
 
 use cases::{Case, Literal};
 
-/// An element whose results are compared by their bits.
+/// An element whose results are compared by their bits, or by their
+/// distance in its own epsilon.
 trait Bits: Literal + Copy {
+    /// The element's machine epsilon, widened to `f64`.
+    const EPSILON: f64;
+
     /// Returns the element's bit pattern, widened to 64 bits.
     fn bits(self) -> u64;
+
+    /// Returns the element's value, widened to `f64` exactly.
+    fn widen(self) -> f64;
 }
 
 impl Bits for f32 {
+    const EPSILON: f64 = f32::EPSILON as f64;
+
     fn bits(self) -> u64 {
         u64::from(self.to_bits())
+    }
+
+    fn widen(self) -> f64 {
+        f64::from(self)
     }
 }
 
 impl Bits for f64 {
+    const EPSILON: f64 = f64::EPSILON;
+
     fn bits(self) -> u64 {
         self.to_bits()
+    }
+
+    fn widen(self) -> f64 {
+        self
     }
 }
 
@@ -212,16 +278,7 @@ fn assert_conforms<E: Bits>(
     returned: &[&[E]],
 ) {
     let network = &case.network;
-    let fed = || {
-        case.inputs.iter().zip(feeds).map(|(&symbol, feed)| {
-            let shape = network.node(symbol).shape().clone();
-            let payload = match feed {
-                Feed::Elements(elements) => Tensor::new(shape, elements.clone()),
-                Feed::Rows(rows) => Tensor::selection(rows.clone(), shape.axes()[1], E::from(1.0)),
-            };
-            (symbol, payload)
-        })
-    };
+    let fed = || interpreter_feeds(case, feeds);
     for (&symbol, feed) in case.inputs.iter().zip(feeds) {
         let rows = matches!(feed, Feed::Rows(_));
         assert_eq!(
@@ -260,576 +317,938 @@ fn assert_conforms<E: Bits>(
     }
 }
 
+/// Which oracle a run of an emitted function answers to.
+#[derive(Clone, Copy)]
+enum Oracle {
+    /// A function emitted from the `Exact` plan, held bit for bit to
+    /// `Network::forward`, the exact plan run, and the reverse mode.
+    Exact,
+    /// A function emitted from the `Fast` plan, held bit for bit to a
+    /// `Fast` run of the same plan. This holds only in a build with no
+    /// hardware map backend, where the run reads every map through
+    /// the same `Elementary::fast`.
+    #[cfg_attr(any(feature = "accelerate", feature = "metal"), allow(dead_code))]
+    FastRun,
+    /// A function emitted from the `Fast` plan, held near
+    /// `Network::forward`: special values in the same positions, and
+    /// every finite element within `bound` of the envelope unit; see
+    /// [`envelope_ratio`].
+    Near { bound: f64 },
+}
+
+/// Returns `values` as one vector per array: the results of an
+/// emitted function that returns a tuple.
+macro_rules! arrays {
+    ($tuple:expr; $($index:tt),+) => {{
+        let tuple = $tuple;
+        vec![$(tuple.$index.to_vec()),+]
+    }};
+}
+
+/// The fed token rows of `embedding`, by feed: repeated rows that
+/// accumulate in the scatter, the first and the last row of the
+/// vocabulary, and rows all equal.
+const TOKENS: [[usize; 4]; FEEDS] = [[3, 6, 3, 0], [0, 0, 0, 0], [6, 5, 4, 3], [6, 6, 0, 6]];
+
+/// The fed single rows of `lookups`, by feed.
+const SINGLE_ROWS: [[usize; 1]; FEEDS] = [[2], [0], [3], [1]];
+
+/// Returns the interpreter's feeds for the inputs `case` was called
+/// with.
+fn interpreter_feeds<'feeds, E: Bits>(
+    case: &'feeds Case<E>,
+    feeds: &'feeds [Feed<E>],
+) -> impl Iterator<Item = (topos::Symbol, Tensor<E>)> + 'feeds {
+    case.inputs.iter().zip(feeds).map(|(&symbol, feed)| {
+        let shape = case.network.node(symbol).shape().clone();
+        let payload = match feed {
+            Feed::Elements(elements) => Tensor::new(shape, elements.clone()),
+            Feed::Rows(rows) => Tensor::selection(rows.clone(), shape.axes()[1], E::from(1.0)),
+        };
+        (symbol, payload)
+    })
+}
+
+/// Asserts that `returned` holds exactly the bits a run of `fast`, the
+/// case's `Fast` plan, computes for every result.
+#[cfg_attr(any(feature = "accelerate", feature = "metal"), allow(dead_code))]
+fn assert_matches_fast_run<E: Bits>(
+    subject: &str,
+    case: &Case<E>,
+    fast: &Plan<E>,
+    parameters: &Parameters<E>,
+    feeds: &[Feed<E>],
+    returned: &[&[E]],
+) {
+    let run = fast.forward(parameters, interpreter_feeds(case, feeds));
+    let results = case.results();
+    assert_eq!(results.len(), returned.len(), "{subject}: result count");
+    for (position, (&symbol, &actual)) in results.iter().zip(returned).enumerate() {
+        let subject = format!("{subject}, result {position}");
+        assert_bitwise(&subject, "the fast plan run", run.of(symbol), actual);
+    }
+}
+
+/// Returns how far `actual` is from `expected` in units of the
+/// crate's map envelope, `EPSILON * (1 + |expected|)`: the envelope a
+/// single fast map keeps is a ratio of 4.
+///
+/// # Panics
+/// Panics unless NaNs and infinities sit in the same positions, with
+/// the same infinities.
+fn envelope_ratio<E: Bits>(subject: &str, expected: &Tensor<E>, actual: &[E]) -> f64 {
+    let expected = expected.to_vec();
+    assert_eq!(
+        expected.len(),
+        actual.len(),
+        "{subject}: the volume differs"
+    );
+    let mut worst = 0.0_f64;
+    for (index, (expected, actual)) in expected.iter().zip(actual).enumerate() {
+        let (expected, actual) = (expected.widen(), actual.widen());
+        if expected.is_nan() || actual.is_nan() {
+            assert!(
+                expected.is_nan() && actual.is_nan(),
+                "{subject}: element {index} is {actual}, the interpreter computes {expected}"
+            );
+            continue;
+        }
+        if expected.is_infinite() || actual.is_infinite() {
+            assert_eq!(
+                expected, actual,
+                "{subject}: element {index} is {actual}, the interpreter computes {expected}"
+            );
+            continue;
+        }
+        let ratio = (actual - expected).abs() / (E::EPSILON * (1.0 + expected.abs()));
+        worst = worst.max(ratio);
+    }
+    worst
+}
+
+/// Returns the worst envelope ratio of `returned` against what
+/// `Network::forward` computes for every result.
+fn worst_ratio<E: Bits>(
+    subject: &str,
+    case: &Case<E>,
+    parameters: &Parameters<E>,
+    feeds: &[Feed<E>],
+    returned: &[&[E]],
+) -> f64 {
+    let run = case
+        .network
+        .forward(parameters, interpreter_feeds(case, feeds));
+    let results = case.results();
+    assert_eq!(results.len(), returned.len(), "{subject}: result count");
+    results
+        .iter()
+        .zip(returned)
+        .enumerate()
+        .map(|(position, (&symbol, &actual))| {
+            let subject = format!("{subject}, result {position}");
+            envelope_ratio(&subject, run.of(symbol), actual)
+        })
+        .fold(0.0, f64::max)
+}
+
 /// Runs `call` over every parameter set and every feed of `case`, and
-/// asserts each call conforms.
+/// asserts each call answers `oracle`.
 ///
 /// `call` receives the packed sources and the feed index, and returns
-/// the inputs it passed and the arrays the function returned.
+/// the inputs it passed and the arrays the function returned. Sources
+/// are packed from the plan of the oracle's posture; they would serve
+/// either function, which a test of its own proves.
 fn assert_case_conforms<E: Bits>(
     subject: &str,
     case: &Case<E>,
+    oracle: Oracle,
     mut call: impl FnMut(&Sources<E>, usize) -> (Vec<Feed<E>>, Vec<Vec<E>>),
 ) {
-    let plan = case.plan();
     let exact = case.exact_plan();
+    let fast = case.fast_plan();
+    let plan = match oracle {
+        Oracle::Exact => &exact,
+        Oracle::FastRun | Oracle::Near { .. } => &fast,
+    };
+    let mut worst = 0.0_f64;
     for (set, parameters) in parameter_sets(case).iter().enumerate() {
         let sources = plan.sources(parameters);
         for feed in 0..FEEDS {
             let (inputs, returned) = call(&sources, feed);
             let returned: Vec<&[E]> = returned.iter().map(Vec::as_slice).collect();
             let subject = format!("{subject}, parameter set {set}, feed {feed}");
-            assert_conforms(&subject, case, &exact, parameters, &inputs, &returned);
+            match oracle {
+                Oracle::Exact => {
+                    assert_conforms(&subject, case, &exact, parameters, &inputs, &returned);
+                }
+                Oracle::FastRun => {
+                    assert_matches_fast_run(&subject, case, &fast, parameters, &inputs, &returned);
+                }
+                Oracle::Near { .. } => {
+                    let ratio = worst_ratio(&subject, case, parameters, &inputs, &returned);
+                    worst = worst.max(ratio);
+                }
+            }
         }
+    }
+    if let Oracle::Near { bound } = oracle {
+        assert!(
+            worst <= bound,
+            "{subject}: the worst envelope ratio is {worst}, above the pinned {bound}"
+        );
     }
 }
 
-fn mlp_relu_conforms<E: Bits>() {
+fn mlp_relu_runs<E: Bits>(oracle: Oracle, function: impl Fn(&Sources<E>, &[E; 32]) -> [E; 1]) {
     let case = cases::mlp_relu::<E>();
-    assert_case_conforms("mlp_relu", &case, |sources, feed| {
+    assert_case_conforms("mlp_relu", &case, oracle, |sources, feed| {
         let input = self::feed::<E, 32>(feed, 0);
-        let output = emitted::mlp_relu(sources, &input);
-        (vec![Feed::Elements(input.to_vec())], vec![output.to_vec()])
+        let returned = vec![function(sources, &input).to_vec()];
+        (vec![Feed::Elements(input.to_vec())], returned)
     });
 }
 
-fn mlp_tanh_batch_conforms<E: Bits>() {
+fn mlp_tanh_batch_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[E; 32]) -> ([E; 12], [E; 64]),
+) {
     let case = cases::mlp_tanh_batch::<E>();
-    assert_case_conforms("mlp_tanh_batch", &case, |sources, feed| {
+    assert_case_conforms("mlp_tanh_batch", &case, oracle, |sources, feed| {
         let input = self::feed::<E, 32>(feed, 0);
-        let (output, hidden) = emitted::mlp_tanh_batch(sources, &input);
-        (
-            vec![Feed::Elements(input.to_vec())],
-            vec![output.to_vec(), hidden.to_vec()],
-        )
+        let returned = arrays!(function(sources, &input); 0, 1);
+        (vec![Feed::Elements(input.to_vec())], returned)
     });
 }
 
-fn elementwise_conforms<E: Bits>() {
+fn elementwise_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[E; 12], &[E; 12]) -> ([E; 12], [E; 12], [E; 12], [E; 12]),
+) {
     let case = cases::elementwise::<E>();
-    assert_case_conforms("elementwise", &case, |sources, feed| {
-        let left = self::feed::<E, 12>(feed, 0);
-        let right = self::feed::<E, 12>(feed, 1);
-        let (combined, logarithmic, power, quotient) = emitted::elementwise(sources, &left, &right);
-        let returned = vec![
-            combined.to_vec(),
-            logarithmic.to_vec(),
-            power.to_vec(),
-            quotient.to_vec(),
-        ];
+    assert_case_conforms("elementwise", &case, oracle, |sources, feed| {
+        let input_0 = self::feed::<E, 12>(feed, 0);
+        let input_1 = self::feed::<E, 12>(feed, 1);
+        let returned = arrays!(function(sources, &input_0, &input_1); 0, 1, 2, 3);
         (
             vec![
-                Feed::Elements(left.to_vec()),
-                Feed::Elements(right.to_vec()),
+                Feed::Elements(input_0.to_vec()),
+                Feed::Elements(input_1.to_vec()),
             ],
             returned,
         )
     });
 }
 
-fn views_conforms<E: Bits>() {
+fn views_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(
+        &Sources<E>,
+        &[E; 12],
+    ) -> (
+        [E; 10],
+        [E; 12],
+        [E; 25],
+        [E; 20],
+        [E; 6],
+        [E; 15],
+        [E; 10],
+        [E; 12],
+        [E; 20],
+    ),
+) {
     let case = cases::views::<E>();
-    assert_case_conforms("views", &case, |sources, feed| {
+    assert_case_conforms("views", &case, oracle, |sources, feed| {
         let input = self::feed::<E, 12>(feed, 0);
-        let (folded, blended, sliced, flat, gated, transposed, prefix, echoed, weights) =
-            emitted::views(sources, &input);
-        let returned = vec![
-            folded.to_vec(),
-            blended.to_vec(),
-            sliced.to_vec(),
-            flat.to_vec(),
-            gated.to_vec(),
-            transposed.to_vec(),
-            prefix.to_vec(),
-            echoed.to_vec(),
-            weights.to_vec(),
-        ];
+        let returned = arrays!(function(sources, &input); 0, 1, 2, 3, 4, 5, 6, 7, 8);
         (vec![Feed::Elements(input.to_vec())], returned)
     });
 }
 
-fn inputs_only_conforms<E: Bits>() {
+fn inputs_only_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[E; 6], &[E; 6]) -> ([E; 4], [E; 6]),
+) {
     let case = cases::inputs_only::<E>();
-    assert_case_conforms("inputs_only", &case, |sources, feed| {
-        let left = self::feed::<E, 6>(feed, 0);
-        let right = self::feed::<E, 6>(feed, 1);
-        let (product, difference) = emitted::inputs_only(sources, &left, &right);
+    assert_case_conforms("inputs_only", &case, oracle, |sources, feed| {
+        let input_0 = self::feed::<E, 6>(feed, 0);
+        let input_1 = self::feed::<E, 6>(feed, 1);
+        let returned = arrays!(function(sources, &input_0, &input_1); 0, 1);
         (
             vec![
-                Feed::Elements(left.to_vec()),
-                Feed::Elements(right.to_vec()),
+                Feed::Elements(input_0.to_vec()),
+                Feed::Elements(input_1.to_vec()),
             ],
-            vec![product.to_vec(), difference.to_vec()],
+            returned,
         )
     });
 }
 
-fn scalars_conforms<E: Bits>() {
+fn scalars_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[E; 1], &[E; 1]) -> ([E; 1], [E; 1]),
+) {
     let case = cases::scalars::<E>();
-    assert_case_conforms("scalars", &case, |sources, feed| {
-        let input = self::feed::<E, 1>(feed, 0);
-        let target = self::feed::<E, 1>(feed, 1);
-        let (squashed, residual) = emitted::scalars(sources, &input, &target);
+    assert_case_conforms("scalars", &case, oracle, |sources, feed| {
+        let input_0 = self::feed::<E, 1>(feed, 0);
+        let input_1 = self::feed::<E, 1>(feed, 1);
+        let returned = arrays!(function(sources, &input_0, &input_1); 0, 1);
         (
             vec![
-                Feed::Elements(input.to_vec()),
-                Feed::Elements(target.to_vec()),
+                Feed::Elements(input_0.to_vec()),
+                Feed::Elements(input_1.to_vec()),
             ],
-            vec![squashed.to_vec(), residual.to_vec()],
+            returned,
         )
     });
 }
 
-fn wide_conforms<E: Bits>() {
+fn wide_runs<E: Bits>(oracle: Oracle, function: impl Fn(&Sources<E>, &[E; 60]) -> [E; 210]) {
     let case = cases::wide::<E>();
-    assert_case_conforms("wide", &case, |sources, feed| {
+    assert_case_conforms("wide", &case, oracle, |sources, feed| {
         let input = self::feed::<E, 60>(feed, 0);
-        let output = emitted::wide(sources, &input);
-        (vec![Feed::Elements(input.to_vec())], vec![output.to_vec()])
+        let returned = vec![function(sources, &input).to_vec()];
+        (vec![Feed::Elements(input.to_vec())], returned)
     });
 }
 
-fn training_conforms<E: Bits>() {
+fn training_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[E; 32], &[E; 12]) -> ([E; 1], [E; 128], [E; 16], [E; 48], [E; 3]),
+) {
     let case = cases::training::<E>();
-    assert_case_conforms("training", &case, |sources, feed| {
-        let input = self::feed::<E, 32>(feed, 0);
-        let target = self::feed::<E, 12>(feed, 1);
-        let (loss, hidden_weights, hidden_bias, output_weights, output_bias) =
-            emitted::training(sources, &input, &target);
-        let returned = vec![
-            loss.to_vec(),
-            hidden_weights.to_vec(),
-            hidden_bias.to_vec(),
-            output_weights.to_vec(),
-            output_bias.to_vec(),
-        ];
+    assert_case_conforms("training", &case, oracle, |sources, feed| {
+        let input_0 = self::feed::<E, 32>(feed, 0);
+        let input_1 = self::feed::<E, 12>(feed, 1);
+        let returned = arrays!(function(sources, &input_0, &input_1); 0, 1, 2, 3, 4);
         (
             vec![
-                Feed::Elements(input.to_vec()),
-                Feed::Elements(target.to_vec()),
+                Feed::Elements(input_0.to_vec()),
+                Feed::Elements(input_1.to_vec()),
             ],
             returned,
         )
     });
 }
 
-fn reductions_conform<E: Bits>() {
+fn reductions_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(
+        &Sources<E>,
+        &[E; 24],
+    ) -> (
+        [E; 12],
+        [E; 8],
+        [E; 6],
+        [E; 1],
+        [E; 1],
+        [E; 1],
+        [E; 6],
+        [E; 8],
+        [E; 6],
+        [E; 12],
+        [E; 1],
+        [E; 24],
+    ),
+) {
     let case = cases::reductions::<E>();
-    assert_case_conforms("reductions", &case, |sources, feed| {
+    assert_case_conforms("reductions", &case, oracle, |sources, feed| {
         let input = self::feed::<E, 24>(feed, 0);
-        let (
-            first,
-            middle,
-            last,
-            flat,
-            deferred,
-            strided,
-            reread,
-            window,
-            mean,
-            unit,
-            single,
-            permuted,
-        ) = emitted::reductions(sources, &input);
-        let returned = vec![
-            first.to_vec(),
-            middle.to_vec(),
-            last.to_vec(),
-            flat.to_vec(),
-            deferred.to_vec(),
-            strided.to_vec(),
-            reread.to_vec(),
-            window.to_vec(),
-            mean.to_vec(),
-            unit.to_vec(),
-            single.to_vec(),
-            permuted.to_vec(),
-        ];
+        let returned = arrays!(function(sources, &input); 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
         (vec![Feed::Elements(input.to_vec())], returned)
     });
 }
 
-fn convolution_conforms<E: Bits>() {
+fn convolution_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[E; 384]) -> ([E; 128], [E; 512]),
+) {
     let case = cases::convolution::<E>();
-    assert_case_conforms("convolution", &case, |sources, feed| {
-        let image = self::feed::<E, 384>(feed, 0);
-        let (pooled, features) = emitted::convolution(sources, &image);
-        (
-            vec![Feed::Elements(image.to_vec())],
-            vec![pooled.to_vec(), features.to_vec()],
-        )
+    assert_case_conforms("convolution", &case, oracle, |sources, feed| {
+        let input = self::feed::<E, 384>(feed, 0);
+        let returned = arrays!(function(sources, &input); 0, 1);
+        (vec![Feed::Elements(input.to_vec())], returned)
     });
 }
 
-fn convolution_strided_conforms<E: Bits>() {
+fn convolution_strided_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[E; 98]) -> [E; 27],
+) {
     let case = cases::convolution_strided::<E>();
-    assert_case_conforms("convolution_strided", &case, |sources, feed| {
-        let image = self::feed::<E, 98>(feed, 0);
-        let features = emitted::convolution_strided(sources, &image);
-        (
-            vec![Feed::Elements(image.to_vec())],
-            vec![features.to_vec()],
-        )
+    assert_case_conforms("convolution_strided", &case, oracle, |sources, feed| {
+        let input = self::feed::<E, 98>(feed, 0);
+        let returned = vec![function(sources, &input).to_vec()];
+        (vec![Feed::Elements(input.to_vec())], returned)
     });
 }
 
-fn batched_conforms<E: Bits>() {
+fn batched_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[E; 120], &[E; 24]) -> ([E; 120], [E; 12], [E; 378], [E; 144]),
+) {
     let case = cases::batched::<E>();
-    assert_case_conforms("batched", &case, |sources, feed| {
-        let query = self::feed::<E, 120>(feed, 0);
-        let lone = self::feed::<E, 24>(feed, 1);
-        let (mixed, projected, padded, scores) = emitted::batched(sources, &query, &lone);
-        let returned = vec![
-            mixed.to_vec(),
-            projected.to_vec(),
-            padded.to_vec(),
-            scores.to_vec(),
-        ];
+    assert_case_conforms("batched", &case, oracle, |sources, feed| {
+        let input_0 = self::feed::<E, 120>(feed, 0);
+        let input_1 = self::feed::<E, 24>(feed, 1);
+        let returned = arrays!(function(sources, &input_0, &input_1); 0, 1, 2, 3);
         (
             vec![
-                Feed::Elements(query.to_vec()),
-                Feed::Elements(lone.to_vec()),
+                Feed::Elements(input_0.to_vec()),
+                Feed::Elements(input_1.to_vec()),
             ],
             returned,
         )
     });
 }
 
-fn heads_conform<E: Bits>() {
+fn heads_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(
+        &Sources<E>,
+        &[E; 12],
+    ) -> (
+        [E; 15],
+        [E; 15],
+        [E; 24],
+        [E; 3],
+        [E; 5],
+        [E; 15],
+        [E; 3],
+        [E; 15],
+        [E; 1],
+        [E; 20],
+    ),
+) {
     let case = cases::heads::<E>();
-    assert_case_conforms("heads", &case, |sources, feed| {
+    assert_case_conforms("heads", &case, oracle, |sources, feed| {
         let input = self::feed::<E, 12>(feed, 0);
-        let (
-            rows,
-            columns,
-            middle,
-            reduced_rows,
-            reduced_columns,
-            probabilities,
-            unit,
-            attended,
-            loss,
-            gradient,
-        ) = emitted::heads(sources, &input);
-        let returned = vec![
-            rows.to_vec(),
-            columns.to_vec(),
-            middle.to_vec(),
-            reduced_rows.to_vec(),
-            reduced_columns.to_vec(),
-            probabilities.to_vec(),
-            unit.to_vec(),
-            attended.to_vec(),
-            loss.to_vec(),
-            gradient.to_vec(),
-        ];
+        let returned = arrays!(function(sources, &input); 0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
         (vec![Feed::Elements(input.to_vec())], returned)
     });
 }
 
-#[test]
-fn an_emitted_training_step_is_the_oracle_training_step_in_f64() {
-    training_conforms::<f64>();
-}
-
-#[test]
-fn an_emitted_training_step_is_the_oracle_training_step_in_f32() {
-    training_conforms::<f32>();
-}
-
-#[test]
-fn reductions_conform_in_f64() {
-    reductions_conform::<f64>();
-}
-
-#[test]
-fn reductions_conform_in_f32() {
-    reductions_conform::<f32>();
-}
-
-#[test]
-fn convolution_conforms_in_f64() {
-    convolution_conforms::<f64>();
-}
-
-#[test]
-fn convolution_conforms_in_f32() {
-    convolution_conforms::<f32>();
-}
-
-#[test]
-fn convolution_strided_conforms_in_f64() {
-    convolution_strided_conforms::<f64>();
-}
-
-#[test]
-fn convolution_strided_conforms_in_f32() {
-    convolution_strided_conforms::<f32>();
-}
-
-#[test]
-fn batched_conforms_in_f64() {
-    batched_conforms::<f64>();
-}
-
-#[test]
-fn batched_conforms_in_f32() {
-    batched_conforms::<f32>();
-}
-
-#[test]
-fn heads_conform_in_f64() {
-    heads_conform::<f64>();
-}
-
-#[test]
-fn heads_conform_in_f32() {
-    heads_conform::<f32>();
-}
-
-/// The fed token rows, by feed: repeated rows that accumulate in the
-/// scatter, the first and the last row of the vocabulary, and rows
-/// all equal.
-const TOKENS: [[usize; 4]; FEEDS] = [[3, 6, 3, 0], [0, 0, 0, 0], [6, 5, 4, 3], [6, 6, 0, 6]];
-
-fn embedding_conforms<E: Bits>() {
+fn embedding_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[usize; 4]) -> ([E; 12], [E; 1], [E; 35], [E; 30], [E; 15]),
+) {
     let case = cases::embedding::<E>();
-    assert_case_conforms("embedding", &case, |sources, feed| {
-        let tokens = TOKENS[feed];
-        let (output, loss, table, position_table, head) = emitted::embedding(sources, &tokens);
-        let returned = vec![
-            output.to_vec(),
-            loss.to_vec(),
-            table.to_vec(),
-            position_table.to_vec(),
-            head.to_vec(),
-        ];
-        (vec![Feed::Rows(tokens.to_vec())], returned)
+    assert_case_conforms("embedding", &case, oracle, |sources, feed| {
+        let input = TOKENS[feed];
+        let returned = arrays!(function(sources, &input); 0, 1, 2, 3, 4);
+        (vec![Feed::Rows(input.to_vec())], returned)
     });
 }
 
-fn lookups_conform<E: Bits>() {
+fn lookups_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[usize; 1]) -> ([E; 24], [E; 6], [E; 12], [E; 18], [E; 18], [E; 24]),
+) {
     let case = cases::lookups::<E>();
-    assert_case_conforms("lookups", &case, |sources, feed| {
-        let one = [[2], [0], [3], [1]][feed];
-        let (routed, single, strided, ranked, dense, scattered) = emitted::lookups(sources, &one);
-        let returned = vec![
-            routed.to_vec(),
-            single.to_vec(),
-            strided.to_vec(),
-            ranked.to_vec(),
-            dense.to_vec(),
-            scattered.to_vec(),
-        ];
-        (vec![Feed::Rows(one.to_vec())], returned)
+    assert_case_conforms("lookups", &case, oracle, |sources, feed| {
+        let input = SINGLE_ROWS[feed];
+        let returned = arrays!(function(sources, &input); 0, 1, 2, 3, 4, 5);
+        (vec![Feed::Rows(input.to_vec())], returned)
     });
 }
 
-fn folds_conform<E: Bits>() {
+fn folds_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(
+        &Sources<E>,
+        &[E; 98],
+    ) -> (
+        [E; 1],
+        [E; 98],
+        [E; 98],
+        [E; 98],
+        [E; 54],
+        [E; 3],
+        [E; 54],
+        [E; 2],
+    ),
+) {
     let case = cases::folds::<E>();
-    assert_case_conforms("folds", &case, |sources, feed| {
-        let image = self::feed::<E, 98>(feed, 0);
-        let (loss, overlapping, dilated, whole, first, first_bias, second, second_bias) =
-            emitted::folds(sources, &image);
-        let returned = vec![
-            loss.to_vec(),
-            overlapping.to_vec(),
-            dilated.to_vec(),
-            whole.to_vec(),
-            first.to_vec(),
-            first_bias.to_vec(),
-            second.to_vec(),
-            second_bias.to_vec(),
-        ];
-        (vec![Feed::Elements(image.to_vec())], returned)
-    });
-}
-
-#[test]
-fn embedding_conforms_in_f64() {
-    embedding_conforms::<f64>();
-}
-
-#[test]
-fn embedding_conforms_in_f32() {
-    embedding_conforms::<f32>();
-}
-
-#[test]
-fn lookups_conform_in_f64() {
-    lookups_conform::<f64>();
-}
-
-#[test]
-fn lookups_conform_in_f32() {
-    lookups_conform::<f32>();
-}
-
-#[test]
-fn folds_conform_in_f64() {
-    folds_conform::<f64>();
-}
-
-#[test]
-fn folds_conform_in_f32() {
-    folds_conform::<f32>();
-}
-
-fn degenerate_conforms<E: Bits>() {
-    let case = cases::degenerate::<E>();
-    assert_case_conforms("degenerate", &case, |sources, feed| {
-        let input = self::feed::<E, 6>(feed, 0);
-        let (
-            unit_fold,
-            unit_windows,
-            unit_sum,
-            one_element,
-            unit_softmax,
-            unit_batch,
-            unpadded,
-            unchanged,
-        ) = emitted::degenerate(sources, &input);
-        let returned = vec![
-            unit_fold.to_vec(),
-            unit_windows.to_vec(),
-            unit_sum.to_vec(),
-            one_element.to_vec(),
-            unit_softmax.to_vec(),
-            unit_batch.to_vec(),
-            unpadded.to_vec(),
-            unchanged.to_vec(),
-        ];
+    assert_case_conforms("folds", &case, oracle, |sources, feed| {
+        let input = self::feed::<E, 98>(feed, 0);
+        let returned = arrays!(function(sources, &input); 0, 1, 2, 3, 4, 5, 6, 7);
         (vec![Feed::Elements(input.to_vec())], returned)
     });
 }
 
-fn degenerate_lookups_conform<E: Bits>() {
-    let case = cases::degenerate_lookups::<E>();
-    assert_case_conforms("degenerate_lookups", &case, |sources, _| {
-        let (
-            collapsed,
-            repeated,
-            from_broadcast,
-            single,
-            broadcast_then_table,
-            table_after_broadcast,
-            table_then_broadcast,
-            broadcast_after_table,
-            before_scatter,
-            scattered,
-            after_scatter,
-        ) = emitted::degenerate_lookups(sources);
-        let returned = vec![
-            collapsed.to_vec(),
-            repeated.to_vec(),
-            from_broadcast.to_vec(),
-            single.to_vec(),
-            broadcast_then_table.to_vec(),
-            table_after_broadcast.to_vec(),
-            table_then_broadcast.to_vec(),
-            broadcast_after_table.to_vec(),
-            before_scatter.to_vec(),
-            scattered.to_vec(),
-            after_scatter.to_vec(),
-        ];
-        (Vec::new(), returned)
+fn degenerate_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(
+        &Sources<E>,
+        &[E; 6],
+    ) -> (
+        [E; 2],
+        [E; 6],
+        [E; 4],
+        [E; 1],
+        [E; 3],
+        [E; 4],
+        [E; 6],
+        [E; 6],
+    ),
+) {
+    let case = cases::degenerate::<E>();
+    assert_case_conforms("degenerate", &case, oracle, |sources, feed| {
+        let input = self::feed::<E, 6>(feed, 0);
+        let returned = arrays!(function(sources, &input); 0, 1, 2, 3, 4, 5, 6, 7);
+        (vec![Feed::Elements(input.to_vec())], returned)
     });
 }
 
-#[test]
-fn degenerate_lookups_conform_in_f64() {
-    degenerate_lookups_conform::<f64>();
-}
-
-#[test]
-fn degenerate_lookups_conform_in_f32() {
-    degenerate_lookups_conform::<f32>();
-}
-
-#[test]
-fn degenerate_conforms_in_f64() {
-    degenerate_conforms::<f64>();
-}
-
-#[test]
-fn degenerate_conforms_in_f32() {
-    degenerate_conforms::<f32>();
+fn degenerate_lookups_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(
+        &Sources<E>,
+    ) -> (
+        [E; 3],
+        [E; 12],
+        [E; 12],
+        [E; 4],
+        [E; 12],
+        [E; 12],
+        [E; 8],
+        [E; 8],
+        [E; 12],
+        [E; 10],
+        [E; 12],
+    ),
+) {
+    let case = cases::degenerate_lookups::<E>();
+    assert_case_conforms("degenerate_lookups", &case, oracle, |sources, _| {
+        let returned = arrays!(function(sources); 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+        (vec![], returned)
+    });
 }
 
 #[test]
 fn mlp_relu_conforms_in_f64() {
-    mlp_relu_conforms::<f64>();
+    mlp_relu_runs::<f64>(Oracle::Exact, emitted::mlp_relu);
 }
 
 #[test]
 fn mlp_relu_conforms_in_f32() {
-    mlp_relu_conforms::<f32>();
+    mlp_relu_runs::<f32>(Oracle::Exact, emitted::mlp_relu);
 }
 
 #[test]
 fn mlp_tanh_batch_conforms_in_f64() {
-    mlp_tanh_batch_conforms::<f64>();
+    mlp_tanh_batch_runs::<f64>(Oracle::Exact, emitted::mlp_tanh_batch);
 }
 
 #[test]
 fn mlp_tanh_batch_conforms_in_f32() {
-    mlp_tanh_batch_conforms::<f32>();
+    mlp_tanh_batch_runs::<f32>(Oracle::Exact, emitted::mlp_tanh_batch);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn mlp_tanh_batch_fast_matches_the_fast_run_in_f64() {
+    mlp_tanh_batch_runs::<f64>(Oracle::FastRun, emitted::mlp_tanh_batch_fast);
+}
+
+/// Measured worst envelope ratio: 1.36; pinned at 4.
+#[test]
+fn mlp_tanh_batch_fast_stays_near_the_interpreter_in_f64() {
+    mlp_tanh_batch_runs::<f64>(Oracle::Near { bound: 4.0 }, emitted::mlp_tanh_batch_fast);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn mlp_tanh_batch_fast_matches_the_fast_run_in_f32() {
+    mlp_tanh_batch_runs::<f32>(Oracle::FastRun, emitted::mlp_tanh_batch_fast);
+}
+
+/// Measured worst envelope ratio: 0.99; pinned at 2.
+#[test]
+fn mlp_tanh_batch_fast_stays_near_the_interpreter_in_f32() {
+    mlp_tanh_batch_runs::<f32>(Oracle::Near { bound: 2.0 }, emitted::mlp_tanh_batch_fast);
 }
 
 #[test]
 fn elementwise_conforms_in_f64() {
-    elementwise_conforms::<f64>();
+    elementwise_runs::<f64>(Oracle::Exact, emitted::elementwise);
 }
 
 #[test]
 fn elementwise_conforms_in_f32() {
-    elementwise_conforms::<f32>();
+    elementwise_runs::<f32>(Oracle::Exact, emitted::elementwise);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn elementwise_fast_matches_the_fast_run_in_f64() {
+    elementwise_runs::<f64>(Oracle::FastRun, emitted::elementwise_fast);
+}
+
+/// Measured worst envelope ratio: 48.6; pinned at 100.
+#[test]
+fn elementwise_fast_stays_near_the_interpreter_in_f64() {
+    elementwise_runs::<f64>(Oracle::Near { bound: 100.0 }, emitted::elementwise_fast);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn elementwise_fast_matches_the_fast_run_in_f32() {
+    elementwise_runs::<f32>(Oracle::FastRun, emitted::elementwise_fast);
+}
+
+/// Measured worst envelope ratio: 7.04; pinned at 16.
+#[test]
+fn elementwise_fast_stays_near_the_interpreter_in_f32() {
+    elementwise_runs::<f32>(Oracle::Near { bound: 16.0 }, emitted::elementwise_fast);
 }
 
 #[test]
 fn views_conform_in_f64() {
-    views_conforms::<f64>();
+    views_runs::<f64>(Oracle::Exact, emitted::views);
 }
 
 #[test]
 fn views_conform_in_f32() {
-    views_conforms::<f32>();
+    views_runs::<f32>(Oracle::Exact, emitted::views);
 }
 
 #[test]
 fn inputs_only_conforms_in_f64() {
-    inputs_only_conforms::<f64>();
+    inputs_only_runs::<f64>(Oracle::Exact, emitted::inputs_only);
 }
 
 #[test]
 fn inputs_only_conforms_in_f32() {
-    inputs_only_conforms::<f32>();
+    inputs_only_runs::<f32>(Oracle::Exact, emitted::inputs_only);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn inputs_only_fast_matches_the_fast_run_in_f64() {
+    inputs_only_runs::<f64>(Oracle::FastRun, emitted::inputs_only_fast);
+}
+
+/// Measured worst envelope ratio: 0.48; pinned at 1.
+#[test]
+fn inputs_only_fast_stays_near_the_interpreter_in_f64() {
+    inputs_only_runs::<f64>(Oracle::Near { bound: 1.0 }, emitted::inputs_only_fast);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn inputs_only_fast_matches_the_fast_run_in_f32() {
+    inputs_only_runs::<f32>(Oracle::FastRun, emitted::inputs_only_fast);
+}
+
+/// Measured worst envelope ratio: 0.48; pinned at 1.
+#[test]
+fn inputs_only_fast_stays_near_the_interpreter_in_f32() {
+    inputs_only_runs::<f32>(Oracle::Near { bound: 1.0 }, emitted::inputs_only_fast);
 }
 
 #[test]
 fn scalars_conform_in_f64() {
-    scalars_conforms::<f64>();
+    scalars_runs::<f64>(Oracle::Exact, emitted::scalars);
 }
 
 #[test]
 fn scalars_conform_in_f32() {
-    scalars_conforms::<f32>();
+    scalars_runs::<f32>(Oracle::Exact, emitted::scalars);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn scalars_fast_matches_the_fast_run_in_f64() {
+    scalars_runs::<f64>(Oracle::FastRun, emitted::scalars_fast);
+}
+
+/// Measured worst envelope ratio: 0.17; pinned at 0.5.
+#[test]
+fn scalars_fast_stays_near_the_interpreter_in_f64() {
+    scalars_runs::<f64>(Oracle::Near { bound: 0.5 }, emitted::scalars_fast);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn scalars_fast_matches_the_fast_run_in_f32() {
+    scalars_runs::<f32>(Oracle::FastRun, emitted::scalars_fast);
+}
+
+/// Measured worst envelope ratio: 0.17; pinned at 0.5.
+#[test]
+fn scalars_fast_stays_near_the_interpreter_in_f32() {
+    scalars_runs::<f32>(Oracle::Near { bound: 0.5 }, emitted::scalars_fast);
 }
 
 #[test]
 fn wide_conforms_in_f64() {
-    wide_conforms::<f64>();
+    wide_runs::<f64>(Oracle::Exact, emitted::wide);
 }
 
 #[test]
 fn wide_conforms_in_f32() {
-    wide_conforms::<f32>();
+    wide_runs::<f32>(Oracle::Exact, emitted::wide);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn wide_fast_matches_the_fast_run_in_f64() {
+    wide_runs::<f64>(Oracle::FastRun, emitted::wide_fast);
+}
+
+/// Measured worst envelope ratio: 0.33; pinned at 1.
+#[test]
+fn wide_fast_stays_near_the_interpreter_in_f64() {
+    wide_runs::<f64>(Oracle::Near { bound: 1.0 }, emitted::wide_fast);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn wide_fast_matches_the_fast_run_in_f32() {
+    wide_runs::<f32>(Oracle::FastRun, emitted::wide_fast);
+}
+
+/// Measured worst envelope ratio: 0.33; pinned at 1.
+#[test]
+fn wide_fast_stays_near_the_interpreter_in_f32() {
+    wide_runs::<f32>(Oracle::Near { bound: 1.0 }, emitted::wide_fast);
+}
+
+#[test]
+fn an_emitted_training_step_is_the_oracle_training_step_in_f64() {
+    training_runs::<f64>(Oracle::Exact, emitted::training);
+}
+
+#[test]
+fn an_emitted_training_step_is_the_oracle_training_step_in_f32() {
+    training_runs::<f32>(Oracle::Exact, emitted::training);
+}
+
+#[test]
+fn reductions_conform_in_f64() {
+    reductions_runs::<f64>(Oracle::Exact, emitted::reductions);
+}
+
+#[test]
+fn reductions_conform_in_f32() {
+    reductions_runs::<f32>(Oracle::Exact, emitted::reductions);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn reductions_fast_matches_the_fast_run_in_f64() {
+    reductions_runs::<f64>(Oracle::FastRun, emitted::reductions_fast);
+}
+
+/// Measured worst envelope ratio: 0.41; pinned at 1.
+#[test]
+fn reductions_fast_stays_near_the_interpreter_in_f64() {
+    reductions_runs::<f64>(Oracle::Near { bound: 1.0 }, emitted::reductions_fast);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn reductions_fast_matches_the_fast_run_in_f32() {
+    reductions_runs::<f32>(Oracle::FastRun, emitted::reductions_fast);
+}
+
+/// Measured worst envelope ratio: 0.46; pinned at 1.
+#[test]
+fn reductions_fast_stays_near_the_interpreter_in_f32() {
+    reductions_runs::<f32>(Oracle::Near { bound: 1.0 }, emitted::reductions_fast);
+}
+
+#[test]
+fn convolution_conforms_in_f64() {
+    convolution_runs::<f64>(Oracle::Exact, emitted::convolution);
+}
+
+#[test]
+fn convolution_conforms_in_f32() {
+    convolution_runs::<f32>(Oracle::Exact, emitted::convolution);
+}
+
+#[test]
+fn convolution_strided_conforms_in_f64() {
+    convolution_strided_runs::<f64>(Oracle::Exact, emitted::convolution_strided);
+}
+
+#[test]
+fn convolution_strided_conforms_in_f32() {
+    convolution_strided_runs::<f32>(Oracle::Exact, emitted::convolution_strided);
+}
+
+#[test]
+fn batched_conforms_in_f64() {
+    batched_runs::<f64>(Oracle::Exact, emitted::batched);
+}
+
+#[test]
+fn batched_conforms_in_f32() {
+    batched_runs::<f32>(Oracle::Exact, emitted::batched);
+}
+
+#[test]
+fn heads_conform_in_f64() {
+    heads_runs::<f64>(Oracle::Exact, emitted::heads);
+}
+
+#[test]
+fn heads_conform_in_f32() {
+    heads_runs::<f32>(Oracle::Exact, emitted::heads);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn heads_fast_matches_the_fast_run_in_f64() {
+    heads_runs::<f64>(Oracle::FastRun, emitted::heads_fast);
+}
+
+/// Measured worst envelope ratio: 3.82; pinned at 8.
+#[test]
+fn heads_fast_stays_near_the_interpreter_in_f64() {
+    heads_runs::<f64>(Oracle::Near { bound: 8.0 }, emitted::heads_fast);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn heads_fast_matches_the_fast_run_in_f32() {
+    heads_runs::<f32>(Oracle::FastRun, emitted::heads_fast);
+}
+
+/// Measured worst envelope ratio: 0.77; pinned at 2.
+#[test]
+fn heads_fast_stays_near_the_interpreter_in_f32() {
+    heads_runs::<f32>(Oracle::Near { bound: 2.0 }, emitted::heads_fast);
+}
+
+#[test]
+fn embedding_conforms_in_f64() {
+    embedding_runs::<f64>(Oracle::Exact, emitted::embedding);
+}
+
+#[test]
+fn embedding_conforms_in_f32() {
+    embedding_runs::<f32>(Oracle::Exact, emitted::embedding);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn embedding_fast_matches_the_fast_run_in_f64() {
+    embedding_runs::<f64>(Oracle::FastRun, emitted::embedding_fast);
+}
+
+/// Measured worst envelope ratio: 0.92; pinned at 2.
+#[test]
+fn embedding_fast_stays_near_the_interpreter_in_f64() {
+    embedding_runs::<f64>(Oracle::Near { bound: 2.0 }, emitted::embedding_fast);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn embedding_fast_matches_the_fast_run_in_f32() {
+    embedding_runs::<f32>(Oracle::FastRun, emitted::embedding_fast);
+}
+
+/// Measured worst envelope ratio: 2.03; pinned at 4.
+#[test]
+fn embedding_fast_stays_near_the_interpreter_in_f32() {
+    embedding_runs::<f32>(Oracle::Near { bound: 4.0 }, emitted::embedding_fast);
+}
+
+#[test]
+fn lookups_conform_in_f64() {
+    lookups_runs::<f64>(Oracle::Exact, emitted::lookups);
+}
+
+#[test]
+fn lookups_conform_in_f32() {
+    lookups_runs::<f32>(Oracle::Exact, emitted::lookups);
+}
+
+#[test]
+fn folds_conform_in_f64() {
+    folds_runs::<f64>(Oracle::Exact, emitted::folds);
+}
+
+#[test]
+fn folds_conform_in_f32() {
+    folds_runs::<f32>(Oracle::Exact, emitted::folds);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn folds_fast_matches_the_fast_run_in_f64() {
+    folds_runs::<f64>(Oracle::FastRun, emitted::folds_fast);
+}
+
+/// Measured worst envelope ratio: 14.0; pinned at 32.
+#[test]
+fn folds_fast_stays_near_the_interpreter_in_f64() {
+    folds_runs::<f64>(Oracle::Near { bound: 32.0 }, emitted::folds_fast);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn folds_fast_matches_the_fast_run_in_f32() {
+    folds_runs::<f32>(Oracle::FastRun, emitted::folds_fast);
+}
+
+/// Measured worst envelope ratio: 10.1; pinned at 24.
+#[test]
+fn folds_fast_stays_near_the_interpreter_in_f32() {
+    folds_runs::<f32>(Oracle::Near { bound: 24.0 }, emitted::folds_fast);
+}
+
+#[test]
+fn degenerate_conforms_in_f64() {
+    degenerate_runs::<f64>(Oracle::Exact, emitted::degenerate);
+}
+
+#[test]
+fn degenerate_conforms_in_f32() {
+    degenerate_runs::<f32>(Oracle::Exact, emitted::degenerate);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn degenerate_fast_matches_the_fast_run_in_f64() {
+    degenerate_runs::<f64>(Oracle::FastRun, emitted::degenerate_fast);
+}
+
+/// Measured worst envelope ratio: 0, every result exact; pinned at 0.
+#[test]
+fn degenerate_fast_stays_near_the_interpreter_in_f64() {
+    degenerate_runs::<f64>(Oracle::Near { bound: 0.0 }, emitted::degenerate_fast);
+}
+
+#[test]
+#[cfg(not(any(feature = "accelerate", feature = "metal")))]
+fn degenerate_fast_matches_the_fast_run_in_f32() {
+    degenerate_runs::<f32>(Oracle::FastRun, emitted::degenerate_fast);
+}
+
+/// Measured worst envelope ratio: 0, every result exact; pinned at 0.
+#[test]
+fn degenerate_fast_stays_near_the_interpreter_in_f32() {
+    degenerate_runs::<f32>(Oracle::Near { bound: 0.0 }, emitted::degenerate_fast);
+}
+
+#[test]
+fn degenerate_lookups_conform_in_f64() {
+    degenerate_lookups_runs::<f64>(Oracle::Exact, emitted::degenerate_lookups);
+}
+
+#[test]
+fn degenerate_lookups_conform_in_f32() {
+    degenerate_lookups_runs::<f32>(Oracle::Exact, emitted::degenerate_lookups);
 }
 
 #[test]
 #[should_panic(expected = "emit it again from the current plan")]
 fn sources_of_another_structure_are_refused() {
     let other = cases::scalars::<f64>();
-    let sources = other.plan().sources(&other.network.parameters());
+    let sources = other.exact_plan().sources(&other.network.parameters());
     let input = feed::<f64, 32>(0, 0);
     let _ = emitted::mlp_relu(&sources, &input);
 }
@@ -838,8 +1257,8 @@ fn sources_of_another_structure_are_refused() {
 fn sources_from_a_second_recording_are_accepted() {
     let first = cases::wide::<f64>();
     let second = cases::wide::<f64>();
-    let plan = second.plan();
-    assert_eq!(first.plan().fingerprint(), plan.fingerprint());
+    let plan = second.exact_plan();
+    assert_eq!(first.exact_plan().fingerprint(), plan.fingerprint());
     let parameters = &parameter_sets(&second)[1];
     let sources = plan.sources(parameters);
     let input = feed::<f64, 60>(1, 0);
@@ -858,7 +1277,7 @@ fn sources_from_a_second_recording_are_accepted() {
 #[test]
 fn calls_are_pure_and_reentrant() {
     let case = cases::mlp_tanh_batch::<f64>();
-    let sources = case.plan().sources(&case.network.parameters());
+    let sources = case.exact_plan().sources(&case.network.parameters());
     let first = feed::<f64, 32>(0, 0);
     let second = feed::<f64, 32>(1, 0);
     let bits = |(output, hidden): ([f64; 12], [f64; 64])| -> Vec<u64> {
@@ -946,7 +1365,7 @@ fn a_call_allocates_nothing() {
     assert!(allocations() > before, "the allocation counter is live");
 
     let case = cases::mlp_relu::<f64>();
-    let sources = case.plan().sources(&case.network.parameters());
+    let sources = case.exact_plan().sources(&case.network.parameters());
     let input = feed::<f64, 32>(0, 0);
     let before = allocations();
     let output = emitted::mlp_relu(black_box(&sources), black_box(&input));
@@ -962,7 +1381,7 @@ fn a_call_allocates_nothing() {
 #[test]
 fn an_emitted_training_step_allocates_nothing() {
     let case = cases::training::<f64>();
-    let sources = case.plan().sources(&case.network.parameters());
+    let sources = case.exact_plan().sources(&case.network.parameters());
     let input = feed::<f64, 32>(0, 0);
     let target = feed::<f64, 12>(0, 1);
     let before = allocations();
@@ -976,7 +1395,7 @@ fn an_emitted_training_step_allocates_nothing() {
 #[should_panic(expected = "a selection index is outside the vocabulary")]
 fn a_gathered_index_outside_the_vocabulary_is_refused() {
     let case = cases::embedding::<f64>();
-    let sources = case.plan().sources(&case.network.parameters());
+    let sources = case.exact_plan().sources(&case.network.parameters());
     let _ = emitted::embedding(&sources, &[1, 7, 2, 3]);
 }
 
@@ -986,14 +1405,14 @@ fn a_scattered_index_outside_the_vocabulary_is_refused() {
     // The `lookups` function scatters by its fed selection before it
     // gathers by it, so the scatter's check is the one that fires.
     let case = cases::lookups::<f64>();
-    let sources = case.plan().sources(&case.network.parameters());
+    let sources = case.exact_plan().sources(&case.network.parameters());
     let _ = emitted::lookups(&sources, &[4]);
 }
 
 #[test]
 fn an_embedding_call_allocates_nothing() {
     let case = cases::embedding::<f64>();
-    let sources = case.plan().sources(&case.network.parameters());
+    let sources = case.exact_plan().sources(&case.network.parameters());
     let tokens = TOKENS[0];
     let before = allocations();
     let step = emitted::embedding(black_box(&sources), black_box(&tokens));
@@ -1004,4 +1423,46 @@ fn an_embedding_call_allocates_nothing() {
         0,
         "a call with gathers and scatters allocated"
     );
+}
+
+#[test]
+fn sources_serve_either_posture() {
+    let case = cases::elementwise::<f64>();
+    let parameters = &parameter_sets(&case)[1];
+    let exact = case.exact_plan().sources(parameters);
+    let fast = case.fast_plan().sources(parameters);
+    assert_eq!(exact.fingerprint(), fast.fingerprint());
+    let left = feed::<f64, 12>(1, 0);
+    let right = feed::<f64, 12>(1, 1);
+    let bits = |arrays: Vec<Vec<f64>>| -> Vec<u64> {
+        arrays
+            .iter()
+            .flatten()
+            .map(|value| value.to_bits())
+            .collect()
+    };
+    let exact_by_exact = bits(arrays!(emitted::elementwise(&exact, &left, &right); 0, 1, 2, 3));
+    let exact_by_fast = bits(arrays!(emitted::elementwise(&fast, &left, &right); 0, 1, 2, 3));
+    assert_eq!(
+        exact_by_exact, exact_by_fast,
+        "the exact function read the fast block differently"
+    );
+    let fast_by_fast = bits(arrays!(emitted::elementwise_fast(&fast, &left, &right); 0, 1, 2, 3));
+    let fast_by_exact = bits(arrays!(emitted::elementwise_fast(&exact, &left, &right); 0, 1, 2, 3));
+    assert_eq!(
+        fast_by_fast, fast_by_exact,
+        "the fast function read the exact block differently"
+    );
+}
+
+#[test]
+fn a_fast_tanh_call_allocates_nothing() {
+    let case = cases::mlp_tanh_batch::<f64>();
+    let sources = case.fast_plan().sources(&case.network.parameters());
+    let input = feed::<f64, 32>(0, 0);
+    let before = allocations();
+    let output = emitted::mlp_tanh_batch_fast(black_box(&sources), black_box(&input));
+    let after = allocations();
+    black_box(output);
+    assert_eq!(after - before, 0, "a call with fast maps allocated");
 }

@@ -2,7 +2,7 @@ use crate::payload::Layout;
 use crate::{MapOperation, Shape};
 
 use super::super::view::{View, Walk};
-use super::{Binary, Expression, Unary};
+use super::{Binary, Expression, Reading, Unary};
 
 /// Returns a read of a contiguous rank-1 buffer named `name`.
 fn read(name: &str) -> Expression {
@@ -72,7 +72,7 @@ fn an_infix_right_operand_is_parenthesized() {
 
 #[test]
 fn reads_and_method_calls_are_not_parenthesized() {
-    let tanh = unary(Unary::Map(MapOperation::Tanh), read("b"));
+    let tanh = unary(Unary::Map(MapOperation::Tanh, Reading::Exact), read("b"));
     let sum = binary(Binary::Add, read("a"), tanh);
     assert_eq!(sum.render(Walk::Flat), "a[index] + b[index].tanh()");
 }
@@ -101,13 +101,13 @@ fn negation_groups_an_infix() {
 #[test]
 fn a_negated_receiver_is_grouped() {
     let negation = unary(Unary::Neg, read("a"));
-    let tanh = unary(Unary::Map(MapOperation::Tanh), negation);
+    let tanh = unary(Unary::Map(MapOperation::Tanh, Reading::Exact), negation);
     assert_eq!(tanh.render(Walk::Flat), "(-a[index]).tanh()");
 }
 
 #[test]
 fn negation_of_a_method_call_needs_no_parentheses() {
-    let tanh = unary(Unary::Map(MapOperation::Tanh), read("a"));
+    let tanh = unary(Unary::Map(MapOperation::Tanh, Reading::Exact), read("a"));
     assert_eq!(
         unary(Unary::Neg, tanh).render(Walk::Flat),
         "-a[index].tanh()"
@@ -129,7 +129,7 @@ fn every_map_operation_renders_its_method() {
         MapOperation::ErfDerivative,
     ];
     for operation in operations {
-        let rendered = unary(Unary::Map(operation), read("a")).render(Walk::Flat);
+        let rendered = unary(Unary::Map(operation, Reading::Exact), read("a")).render(Walk::Flat);
         assert_eq!(rendered, format!("a[index].{}()", method(operation)));
     }
 }
@@ -137,7 +137,7 @@ fn every_map_operation_renders_its_method() {
 #[test]
 fn a_method_receiver_that_is_infix_is_grouped() {
     let sum = binary(Binary::Add, read("a"), read("b"));
-    let exp = unary(Unary::Map(MapOperation::Exp), sum);
+    let exp = unary(Unary::Map(MapOperation::Exp, Reading::Exact), sum);
     assert_eq!(exp.render(Walk::Flat), "(a[index] + b[index]).exp()");
 }
 
@@ -189,7 +189,7 @@ fn a_nested_walk_reaches_every_read() {
 #[test]
 fn the_walk_is_flat_when_every_view_walks_flat() {
     let sum = binary(Binary::Add, read("a"), read("b"));
-    let tanh = unary(Unary::Map(MapOperation::Tanh), sum);
+    let tanh = unary(Unary::Map(MapOperation::Tanh, Reading::Exact), sum);
     assert_eq!(tanh.walk(), Walk::Flat);
 }
 
@@ -225,7 +225,7 @@ fn a_receiver_leaves_a_read_bare() {
 
 #[test]
 fn a_receiver_leaves_a_method_call_bare() {
-    let tanh = unary(Unary::Map(MapOperation::Tanh), read("a"));
+    let tanh = unary(Unary::Map(MapOperation::Tanh, Reading::Exact), read("a"));
     assert_eq!(tanh.receiver(Walk::Flat), "a[index].tanh()");
     let power = binary(Binary::Powf, read("a"), read("b"));
     assert_eq!(power.receiver(Walk::Flat), "a[index].powf(b[index])");
@@ -268,7 +268,7 @@ fn a_read_advances_where_its_view_moves() {
 #[test]
 fn a_unary_advances_where_its_operand_does() {
     assert!(!unary(Unary::Neg, repeated("a")).advances(0));
-    assert!(unary(Unary::Map(MapOperation::Exp), strided("a")).advances(0));
+    assert!(unary(Unary::Map(MapOperation::Exp, Reading::Exact), strided("a")).advances(0));
 }
 
 #[test]
@@ -276,4 +276,106 @@ fn a_binary_advances_where_either_side_does() {
     assert!(binary(Binary::Add, repeated("a"), strided("b")).advances(0));
     assert!(binary(Binary::Mul, strided("a"), repeated("b")).advances(0));
     assert!(!binary(Binary::Sub, repeated("a"), repeated("b")).advances(0));
+}
+
+/// Every map operation, in declaration order.
+const OPERATIONS: [MapOperation; 10] = [
+    MapOperation::Exp,
+    MapOperation::Ln,
+    MapOperation::Sqrt,
+    MapOperation::Tanh,
+    MapOperation::Sin,
+    MapOperation::Cos,
+    MapOperation::Log1p,
+    MapOperation::Expm1,
+    MapOperation::Erf,
+    MapOperation::ErfDerivative,
+];
+
+/// Returns the variant name the fast reading is expected to spell for
+/// `operation`; exhaustive for the same reason as `method`.
+fn variant(operation: MapOperation) -> &'static str {
+    match operation {
+        MapOperation::Exp => "Exp",
+        MapOperation::Ln => "Ln",
+        MapOperation::Sqrt => "Sqrt",
+        MapOperation::Tanh => "Tanh",
+        MapOperation::Sin => "Sin",
+        MapOperation::Cos => "Cos",
+        MapOperation::Log1p => "Log1p",
+        MapOperation::Expm1 => "Expm1",
+        MapOperation::Erf => "Erf",
+        MapOperation::ErfDerivative => "ErfDerivative",
+    }
+}
+
+#[test]
+fn the_exact_reading_calls_the_method_of_every_operation() {
+    for operation in OPERATIONS {
+        assert_eq!(
+            Reading::Exact.call(operation),
+            format!("{}()", method(operation))
+        );
+    }
+}
+
+#[test]
+fn the_fast_reading_names_every_operation_to_the_fast_hook() {
+    for operation in OPERATIONS {
+        assert_eq!(
+            Reading::Fast.call(operation),
+            format!("fast(topos::MapOperation::{})", variant(operation))
+        );
+        let rendered = unary(Unary::Map(operation, Reading::Fast), read("a")).render(Walk::Flat);
+        assert_eq!(
+            rendered,
+            format!("a[index].fast(topos::MapOperation::{})", variant(operation))
+        );
+    }
+}
+
+#[test]
+fn a_fast_receiver_that_is_infix_is_grouped() {
+    let sum = binary(Binary::Add, read("a"), read("b"));
+    let tanh = unary(Unary::Map(MapOperation::Tanh, Reading::Fast), sum);
+    assert_eq!(
+        tanh.render(Walk::Flat),
+        "(a[index] + b[index]).fast(topos::MapOperation::Tanh)"
+    );
+}
+
+#[test]
+fn a_fast_receiver_that_is_negated_is_grouped() {
+    let negation = unary(Unary::Neg, read("a"));
+    let exp = unary(Unary::Map(MapOperation::Exp, Reading::Fast), negation);
+    assert_eq!(
+        exp.render(Walk::Flat),
+        "(-a[index]).fast(topos::MapOperation::Exp)"
+    );
+}
+
+#[test]
+fn a_fast_call_is_an_operand_without_parentheses() {
+    let tanh = unary(Unary::Map(MapOperation::Tanh, Reading::Fast), read("b"));
+    let product = binary(Binary::Mul, read("a"), tanh);
+    assert_eq!(
+        product.render(Walk::Flat),
+        "a[index] * b[index].fast(topos::MapOperation::Tanh)"
+    );
+    let negated = unary(
+        Unary::Neg,
+        unary(Unary::Map(MapOperation::Exp, Reading::Fast), read("a")),
+    );
+    assert_eq!(
+        negated.render(Walk::Flat),
+        "-a[index].fast(topos::MapOperation::Exp)"
+    );
+    let chained = unary(
+        Unary::Map(MapOperation::Exp, Reading::Fast),
+        unary(Unary::Map(MapOperation::Tanh, Reading::Fast), read("a")),
+    );
+    assert_eq!(
+        chained.receiver(Walk::Flat),
+        "a[index].fast(topos::MapOperation::Tanh).fast(topos::MapOperation::Exp)"
+    );
 }

@@ -1,9 +1,9 @@
 use std::fmt::Write;
 
 use crate::payload::Layout;
-use crate::{Element, EmitError, Node, Opcode, Plan, Shape};
+use crate::{Element, EmitError, MapOperation, Node, Numerics, Opcode, Plan, Shape};
 
-use super::expression::{Binary, Expression, Unary};
+use super::expression::{Binary, Expression, Reading, Unary};
 use super::view::{View, Walk};
 
 /// The row indices of a source that lookups read as a selection.
@@ -37,6 +37,8 @@ struct Emitter {
     /// Whether some statement written so far reads the packed index
     /// block.
     reads_indices: bool,
+    /// How the function computes its maps: the plan's posture.
+    reading: Reading,
     /// Per plan index, whether the node may stay an unevaluated
     /// expression: exactly one consumer reads it, that consumer can
     /// compute it in passing, and the caller did not declare it a
@@ -303,11 +305,16 @@ impl Emitter {
         let extent = source.axes()[axis];
         let first = operand.element(Walk::Seed(axis));
         let element = operand.element(Walk::Nested);
+        // The formula's own two maps follow the plan's posture like
+        // any recorded map: a `Fast` run of the interpreter offers
+        // them to the chain as well.
+        let exp = self.reading.call(MapOperation::Exp);
+        let ln = self.reading.call(MapOperation::Ln);
         if extent == 1 {
             self.line(depth, &format!("let peak = {first};"));
             self.line(
                 depth,
-                &format!("let total = ({first} - peak).exp().promote();"),
+                &format!("let total = ({first} - peak).{exp}.promote();"),
             );
         } else {
             self.line(depth, &format!("let mut peak = {first};"));
@@ -316,17 +323,17 @@ impl Emitter {
             self.line(depth, "}");
             self.line(
                 depth,
-                &format!("let mut total = ({first} - peak).exp().promote();"),
+                &format!("let mut total = ({first} - peak).{exp}.promote();"),
             );
             self.line(depth, &format!("for index_{axis} in 1..{extent} {{"));
             self.line(
                 depth + 1,
-                &format!("total = total + ({element} - peak).exp().promote();"),
+                &format!("total = total + ({element} - peak).{exp}.promote();"),
             );
             self.line(depth, "}");
         }
         if normalized {
-            self.line(depth, "let normalizer = E::demote(total).ln();");
+            self.line(depth, &format!("let normalizer = E::demote(total).{ln};"));
             let assignment = format!(
                 "{} = ({element} - peak) - normalizer;",
                 output.element(Walk::Nested)
@@ -343,7 +350,7 @@ impl Emitter {
             self.line(
                 depth,
                 &format!(
-                    "{} = peak + E::demote(total).ln();",
+                    "{} = peak + E::demote(total).{ln};",
                     target.element(Walk::Nested)
                 ),
             );
@@ -698,7 +705,8 @@ impl<E: Element> Plan<E> {
     /// ([`Plan::results`]: the entry's roots, then its observes) as
     /// fixed-size arrays in row-major order — one array, or a tuple
     /// when the entry declared several. It is generic over the
-    /// element, so the text depends on the plan's structure alone,
+    /// element, so the text depends on the plan's structure and
+    /// numerics posture alone,
     /// and a call allocates nothing: every value it materializes is
     /// an array on the stack. The one exception is the kernel's own:
     /// a matrix product whose right operand's rows sit more than
@@ -731,10 +739,19 @@ impl<E: Element> Plan<E> {
     ///   scatter adds rows into one accumulator per output element in
     ///   selection order.
     ///
-    /// Nothing reorders a sum, so the function computes the bits of
-    /// [`Network::forward`](crate::Network::forward) — under either
-    /// numerics posture: `Fast` permits a faster kernel and requires
-    /// none, and emitted code offers no work to the backend chain.
+    /// Nothing reorders a sum, so what the function computes follows
+    /// from the plan's numerics posture alone, and only its maps can
+    /// tell the two apart. From an [`Exact`](crate::Numerics::Exact)
+    /// plan every map is the element's exact method and the function
+    /// computes the bits of
+    /// [`Network::forward`](crate::Network::forward). From a
+    /// [`Fast`](crate::Numerics::Fast) plan, the default, every map
+    /// is the element's [`fast`](crate::Elementary::fast) reading:
+    /// `exp` and `tanh` vectorize inside the function's own loops,
+    /// within two units in the last place of the exact result, and
+    /// a function with no `exp` or `tanh` still computes the
+    /// interpreter's bits. Emitted code offers no work to the
+    /// backend chain under either posture.
     ///
     /// The function states the plan's [`Fingerprint`](crate::Fingerprint)
     /// and reads its sources through [`Sources::of`](crate::Sources::of),
@@ -790,6 +807,10 @@ impl<E: Element> Plan<E> {
             values: vec![None; self.len()],
             selections: vec![None; self.len()],
             reads_indices: false,
+            reading: match self.numerics() {
+                Numerics::Exact => Reading::Exact,
+                Numerics::Fast => Reading::Fast,
+            },
             deferrable,
             arguments: Vec::new(),
             argument_notes: Vec::new(),
@@ -914,7 +935,9 @@ impl<E: Element> Plan<E> {
                 Opcode::Maximum => binary(&emitter, Binary::Maximum),
                 Opcode::Step => binary(&emitter, Binary::Step),
                 Opcode::Neg => unary(&emitter, Unary::Neg),
-                Opcode::Map { operation } => unary(&emitter, Unary::Map(*operation)),
+                Opcode::Map { operation } => {
+                    unary(&emitter, Unary::Map(*operation, emitter.reading))
+                }
                 Opcode::Broadcast { shape } => {
                     let view = emitter.operand_view(&node, 0);
                     Expression::Read(view.relaid(view.layout().broadcast(shape.clone())))

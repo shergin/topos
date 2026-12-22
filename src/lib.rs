@@ -121,19 +121,24 @@
 //! [`Plan::emit_rust`] writes the same schedule as one Rust function
 //! over fixed-size arrays, to be compiled into the caller's crate;
 //! [`Plan::sources`] packs the parameters it reads. The function
-//! calls the interpreter's own kernels in the recorded order, so it
-//! computes the bits of [`Network::forward`], and a call of a small
-//! model allocates nothing.
+//! calls the interpreter's own kernels in the recorded order, and a
+//! call of a small model allocates nothing. From an
+//! [`Exact`](Numerics::Exact) plan it computes the bits of
+//! [`Network::forward`]; from a [`Fast`](Numerics::Fast) plan, the
+//! default, its `exp` and `tanh` are the vectorized kernels a `Fast`
+//! run uses, within two units in the last place.
 //!
 //! ```
-//! use topos::{Tape, Tensor};
+//! use topos::{Numerics, Tape, Tensor};
 //!
 //! let tape: Tape<f32> = Tape::new();
 //! let features = tape.input(Tensor::new([1, 2], [0.0, 0.0]));
 //! let weights = tape.parameter(Tensor::new([2, 1], [0.5, -0.25]));
 //! let signal = features.matmul(weights).tanh().symbol();
 //! let network = tape.into_network();
-//! let plan = network.entry([signal]).lower();
+//! // `Exact` asks for the interpreter's bits; leaving it out asks
+//! // for the faster `tanh`.
+//! let plan = network.entry([signal]).numerics(Numerics::Exact).lower();
 //!
 //! // Written once, by a generator; the text goes into a file the
 //! // serving crate includes.

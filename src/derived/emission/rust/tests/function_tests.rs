@@ -1,4 +1,4 @@
-use crate::{Element, EmitError, Network, Numerics, Plan, Symbol, Tape, Tensor};
+use crate::{Element, EmitError, MapOperation, Network, Numerics, Plan, Symbol, Tape, Tensor};
 
 /// Returns how many lines of `text` contain `fragment`.
 fn lines_containing(text: &str, fragment: &str) -> usize {
@@ -234,7 +234,7 @@ fn a_chain_of_single_readers_writes_one_loop() {
     let z = tape.input(Tensor::new([2, 3], [0.0; 6]));
     let root = ((x + y) * z).tanh().symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).lower());
+    let text = emitted_exact(&network, root);
     assert_eq!(loops(&text), 1);
     assert_eq!(lines_containing(&text, "let mut value_"), 1);
     assert!(text.contains(
@@ -267,7 +267,13 @@ fn an_observed_intermediate_is_materialized() {
     let root = sum.tanh().symbol();
     let sum = sum.symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).observe([sum]).lower());
+    let text = emitted(
+        &network
+            .entry([root])
+            .observe([sum])
+            .numerics(Numerics::Exact)
+            .lower(),
+    );
     assert_eq!(loops(&text), 2);
     assert!(text.contains("value_3[index] = value_2[index].tanh();"));
     assert!(text.ends_with("    (value_3, value_2)\n}\n"));
@@ -504,30 +510,166 @@ fn an_input_selection_that_is_also_a_result_is_refused() {
 
 #[test]
 fn the_text_does_not_depend_on_the_element_type() {
-    let single: Tape<f32> = Tape::new();
-    let single_root = layered(&single);
-    let single = single.into_network();
-    let double: Tape<f64> = Tape::new();
-    let double_root = layered(&double);
-    let double = double.into_network();
-    assert_eq!(
-        emitted(&single.entry([single_root]).lower()),
-        emitted(&double.entry([double_root]).lower())
-    );
+    for numerics in [Numerics::Exact, Numerics::Fast] {
+        let single: Tape<f32> = Tape::new();
+        let single_root = layered(&single);
+        let single = single.into_network();
+        let double: Tape<f64> = Tape::new();
+        let double_root = layered(&double);
+        let double = double.into_network();
+        assert_eq!(
+            emitted(&single.entry([single_root]).numerics(numerics).lower()),
+            emitted(&double.entry([double_root]).numerics(numerics).lower())
+        );
+    }
 }
 
 #[test]
-fn the_text_does_not_depend_on_backward_or_numerics() {
+fn the_text_does_not_depend_on_backward() {
     let tape: Tape<f64> = Tape::new();
     let root = layered(&tape);
     let network = tape.into_network();
-    let plain = emitted(&network.entry([root]).lower());
-    let backward = emitted(&network.entry([root]).backward().lower());
+    for numerics in [Numerics::Exact, Numerics::Fast] {
+        let plain = emitted(&network.entry([root]).numerics(numerics).lower());
+        let backward = emitted(&network.entry([root]).numerics(numerics).backward().lower());
+        assert_eq!(plain, backward);
+    }
+}
+
+#[test]
+fn a_plan_without_maps_reads_the_same_under_either_posture() {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let weights = tape.parameter(Tensor::new([3, 4], [0.0; 12]));
+    let bias = tape.parameter(Tensor::new([4], [0.0; 4]));
+    let hidden = x.matmul(weights);
+    let root = (hidden + bias.broadcast_along_like(0, hidden))
+        .relu()
+        .sum_along(1)
+        .symbol();
+    let network = tape.into_network();
     let exact = emitted(&network.entry([root]).numerics(Numerics::Exact).lower());
     let fast = emitted(&network.entry([root]).numerics(Numerics::Fast).lower());
-    assert_eq!(plain, backward);
-    assert_eq!(plain, exact);
-    assert_eq!(plain, fast);
+    assert_eq!(exact, fast);
+    assert!(!fast.contains("fast("));
+}
+
+/// Returns the variant name the fast reading of `operation` spells and
+/// the exact method it stands for; exhaustive over the map vocabulary.
+fn exact_method(operation: MapOperation) -> (&'static str, &'static str) {
+    match operation {
+        MapOperation::Exp => ("Exp", "exp"),
+        MapOperation::Ln => ("Ln", "ln"),
+        MapOperation::Sqrt => ("Sqrt", "sqrt"),
+        MapOperation::Tanh => ("Tanh", "tanh"),
+        MapOperation::Sin => ("Sin", "sin"),
+        MapOperation::Cos => ("Cos", "cos"),
+        MapOperation::Log1p => ("Log1p", "log1p"),
+        MapOperation::Expm1 => ("Expm1", "expm1"),
+        MapOperation::Erf => ("Erf", "erf"),
+        MapOperation::ErfDerivative => ("ErfDerivative", "erf_derivative"),
+    }
+}
+
+#[test]
+fn the_postures_differ_exactly_in_their_map_calls() {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let mapped = x.tanh().exp().ln() + x.sin() * x.cos() + x.sqrt() + x.log1p() - x.expm1();
+    let root = (mapped.erf() + mapped).log_softmax(1).symbol();
+    let network = tape.into_network();
+    let exact = emitted(&network.entry([root]).numerics(Numerics::Exact).lower());
+    let fast = emitted(&network.entry([root]).numerics(Numerics::Fast).lower());
+    assert_ne!(exact, fast);
+    assert!(!exact.contains("fast("));
+    let operations = [
+        MapOperation::Exp,
+        MapOperation::Ln,
+        MapOperation::Sqrt,
+        MapOperation::Tanh,
+        MapOperation::Sin,
+        MapOperation::Cos,
+        MapOperation::Log1p,
+        MapOperation::Expm1,
+        MapOperation::Erf,
+        MapOperation::ErfDerivative,
+    ];
+    let mut translated = fast.clone();
+    for operation in operations {
+        let (variant, method) = exact_method(operation);
+        translated = translated.replace(
+            &format!("fast(topos::MapOperation::{variant})"),
+            &format!("{method}()"),
+        );
+    }
+    assert_eq!(translated, exact);
+    for variant in [
+        "Tanh", "Exp", "Ln", "Sin", "Cos", "Sqrt", "Log1p", "Expm1", "Erf",
+    ] {
+        assert!(fast.contains(&format!("fast(topos::MapOperation::{variant})")));
+    }
+}
+
+#[test]
+fn a_default_plan_calls_the_fast_reading_inside_its_one_loop() {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let y = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let z = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let root = ((x + y) * z).tanh().symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert_eq!(loops(&text), 1);
+    assert_eq!(lines_containing(&text, "let mut value_"), 1);
+    assert!(text.contains(
+        "    for index in 0..6 {\n        \
+         value_5[index] = ((input_0[index] + input_1[index]) * input_2[index])\
+         .fast(topos::MapOperation::Tanh);\n    \
+         }\n"
+    ));
+    assert!(!text.contains(".tanh()"));
+}
+
+#[test]
+fn a_fast_log_softmax_spells_both_maps_through_the_fast_reading() {
+    let text = log_sum_exp_under([2, 3], 1, true, Numerics::Fast);
+    assert!(text.contains(
+        "        let mut total = (input_0[index_0 * 3] - peak).fast(topos::MapOperation::Exp).promote();\n"
+    ));
+    assert!(text.contains(
+        "total = total + (input_0[index_0 * 3 + index_1] - peak).fast(topos::MapOperation::Exp).promote();"
+    ));
+    assert!(
+        text.contains("        let normalizer = E::demote(total).fast(topos::MapOperation::Ln);\n")
+    );
+    assert!(!text.contains(".exp()"));
+    assert!(!text.contains(".ln()"));
+}
+
+#[test]
+fn a_fast_log_sum_exp_spells_both_maps_through_the_fast_reading() {
+    let text = log_sum_exp_under([2, 3], 1, false, Numerics::Fast);
+    assert!(
+        text.contains("(input_0[index_0 * 3] - peak).fast(topos::MapOperation::Exp).promote()")
+    );
+    assert!(text.contains(
+        "        value_1[index_0] = peak + E::demote(total).fast(topos::MapOperation::Ln);\n"
+    ));
+    let single = log_sum_exp_under([2, 1], 1, false, Numerics::Fast);
+    assert!(single.contains(
+        "        let total = (input_0[index_0] - peak).fast(topos::MapOperation::Exp).promote();\n"
+    ));
+    assert!(!single.contains(".exp()"));
+}
+
+#[test]
+fn an_exact_log_sum_exp_family_spells_the_exact_methods() {
+    for normalized in [false, true] {
+        let text = log_sum_exp_under([2, 3], 1, normalized, Numerics::Exact);
+        assert!(text.contains("- peak).exp().promote()"));
+        assert!(text.contains("E::demote(total).ln()"));
+        assert!(!text.contains("fast("));
+    }
 }
 
 /// Returns a small plan to emit under unusable names.
@@ -559,6 +701,12 @@ fn an_empty_name_is_refused() {
 /// Returns the emitted text of the plan of `root` alone.
 fn emitted_root(network: &Network<f64>, root: Symbol) -> String {
     emitted(&network.entry([root]).lower())
+}
+
+/// Returns the emitted text of the plan of `root` alone under
+/// `Numerics::Exact`, whose maps are the element's exact methods.
+fn emitted_exact(network: &Network<f64>, root: Symbol) -> String {
+    emitted(&network.entry([root]).numerics(Numerics::Exact).lower())
 }
 
 #[test]
@@ -614,7 +762,13 @@ fn a_sum_of_a_strided_value_copies_it_once_for_every_reader() {
     let total = permuted.sum().symbol();
     let later = permuted.tanh().symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([total]).observe([later]).lower());
+    let text = emitted(
+        &network
+            .entry([total])
+            .observe([later])
+            .numerics(Numerics::Exact)
+            .lower(),
+    );
     assert_eq!(lines_containing(&text, "let mut value_1 "), 1);
     assert!(text.contains("value_1[index_0 * 2 + index_1] = input_0[index_0 + index_1 * 3];"));
     assert!(text.contains("let mut total = value_1[0].promote();"));
@@ -725,7 +879,7 @@ fn sliding_windows_write_no_statement() {
     // The windows are shaped `[2, 3, 3]` with strides `[5, 1, 1]`.
     let root = x.unfold(1, 3, 1, 1).tanh().symbol();
     let network = tape.into_network();
-    let text = emitted_root(&network, root);
+    let text = emitted_exact(&network, root);
     assert_eq!(lines_containing(&text, "let "), 2);
     assert_eq!(loops(&text), 3);
     assert!(text.contains(
@@ -791,8 +945,19 @@ fn a_batch_axis_of_extent_one_opens_no_loop() {
 }
 
 /// Returns the text of the fused log-sum-exp (`normalized` false) or
-/// log-softmax (`normalized` true) of an input shaped `axes` along `axis`.
+/// log-softmax (`normalized` true) of an input shaped `axes` along
+/// `axis`, under `Numerics::Exact`.
 fn log_sum_exp<const RANK: usize>(axes: [usize; RANK], axis: usize, normalized: bool) -> String {
+    log_sum_exp_under(axes, axis, normalized, Numerics::Exact)
+}
+
+/// Returns the text of [`log_sum_exp`] under `numerics`.
+fn log_sum_exp_under<const RANK: usize>(
+    axes: [usize; RANK],
+    axis: usize,
+    normalized: bool,
+    numerics: Numerics,
+) -> String {
     let tape: Tape<f64> = Tape::new();
     let x = tape.input(Tensor::new(axes, vec![0.0; axes.iter().product()]));
     let root = if normalized {
@@ -802,7 +967,7 @@ fn log_sum_exp<const RANK: usize>(axes: [usize; RANK], axis: usize, normalized: 
     };
     let root = root.symbol();
     let network = tape.into_network();
-    emitted_root(&network, root)
+    emitted(&network.entry([root]).numerics(numerics).lower())
 }
 
 #[test]
@@ -1168,7 +1333,7 @@ fn a_scatter_of_one_row_opens_no_row_loop() {
 
 /// Returns the text of `x.unfold(..).tanh().fold(..)` over an input
 /// shaped `axes`, windowed along `axis` by `size`, `step`, and
-/// `dilation`.
+/// `dilation`, under `Numerics::Exact`.
 fn folded<const RANK: usize>(
     axes: [usize; RANK],
     axis: usize,
@@ -1185,7 +1350,7 @@ fn folded<const RANK: usize>(
         .fold(axis, size, step, dilation, extent)
         .symbol();
     let network = tape.into_network();
-    emitted_root(&network, root)
+    emitted_exact(&network, root)
 }
 
 #[test]

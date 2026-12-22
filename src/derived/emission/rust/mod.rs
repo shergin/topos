@@ -16,7 +16,9 @@
 //! the interpreter's order, and the layout operations are carried out
 //! while writing, by the interpreter's own layout algebra, so they
 //! cost the function nothing. The interpreter stays the semantic
-//! oracle, and here conformance is bitwise.
+//! oracle. From an `Exact` plan conformance is bitwise; from a `Fast`
+//! plan the maps take the element's `fast` reading, as a `Fast` run
+//! does, and everything else is still the interpreter's bits.
 //!
 //! State crosses into the function as [`Sources`]: the plan's
 //! parameters and leaves packed into one block, stamped with the

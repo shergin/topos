@@ -14,7 +14,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use topos::{EmitError, Network, Symbol, Tape};
+use topos::{EmitError, MapOperation, Network, Opcode, Plan, Symbol, Tape};
 
 use cases::{Case, Literal};
 
@@ -50,25 +50,82 @@ fn emitted_path(name: &str) -> PathBuf {
         .join(format!("{name}.rs"))
 }
 
+/// Returns whether `case` records a map: an elementwise
+/// transcendental, or a `log_softmax` or `logsumexp`, which `softmax`
+/// composes. Only these read differently under the two postures.
+fn has_maps<E: Literal>(case: &Case<E>) -> bool {
+    case.exact_plan().nodes().any(|node| {
+        matches!(
+            node.opcode(),
+            Opcode::Map { .. } | Opcode::LogSoftmax { .. } | Opcode::LogSumExp { .. }
+        )
+    })
+}
+
+/// Returns the name of the function emitted from the `Fast` plan of
+/// the case `name`.
+fn fast_name(name: &str) -> String {
+    format!("{name}_fast")
+}
+
+/// Returns the checked-in functions of `case`: its `Exact` text under
+/// `name`, and, for a case with maps, its `Fast` text under
+/// `name_fast`.
+fn emitted_files<E: Literal>(name: &str, case: &Case<E>) -> Vec<(String, String)> {
+    let emit = |plan: Plan<E>, name: &str| {
+        plan.emit_rust(name)
+            .unwrap_or_else(|error| panic!("{name}: the plan does not emit: {error}"))
+    };
+    let mut files = vec![(name.to_string(), emit(case.exact_plan(), name))];
+    if has_maps(case) {
+        let fast = fast_name(name);
+        let text = emit(case.fast_plan(), &fast);
+        files.push((fast, text));
+    }
+    files
+}
+
+/// Returns `text` with every `fast` reading of a map spelled as the
+/// element's exact method.
+fn exact_spelling(text: &str) -> String {
+    [
+        (MapOperation::Exp, "exp"),
+        (MapOperation::Ln, "ln"),
+        (MapOperation::Sqrt, "sqrt"),
+        (MapOperation::Tanh, "tanh"),
+        (MapOperation::Sin, "sin"),
+        (MapOperation::Cos, "cos"),
+        (MapOperation::Log1p, "log1p"),
+        (MapOperation::Expm1, "expm1"),
+        (MapOperation::Erf, "erf"),
+        (MapOperation::ErfDerivative, "erf_derivative"),
+    ]
+    .into_iter()
+    .fold(text.to_string(), |text, (operation, method)| {
+        text.replace(
+            &format!("fast(topos::MapOperation::{operation:?})"),
+            &format!("{method}()"),
+        )
+    })
+}
+
 #[test]
 fn emitted_text_matches_the_checked_in_files() {
     let bless = env::var_os("TOPOS_BLESS").is_some();
     let mut stale = Vec::new();
     for (name, case) in catalog::<f64>() {
-        let text = case
-            .plan()
-            .emit_rust(name)
-            .unwrap_or_else(|error| panic!("{name}: the plan does not emit: {error}"));
-        let path = emitted_path(name);
-        if bless {
-            fs::create_dir_all(path.parent().expect("the path has a directory"))
-                .expect("the emitted directory can be created");
-            fs::write(&path, &text).expect("the emitted file can be written");
-            continue;
-        }
-        let checked_in = fs::read_to_string(&path).unwrap_or_default();
-        if checked_in != text {
-            stale.push(path.display().to_string());
+        for (file, text) in emitted_files(name, &case) {
+            let path = emitted_path(&file);
+            if bless {
+                fs::create_dir_all(path.parent().expect("the path has a directory"))
+                    .expect("the emitted directory can be created");
+                fs::write(&path, &text).expect("the emitted file can be written");
+                continue;
+            }
+            let checked_in = fs::read_to_string(&path).unwrap_or_default();
+            if checked_in != text {
+                stale.push(path.display().to_string());
+            }
         }
     }
     assert!(
@@ -79,26 +136,83 @@ fn emitted_text_matches_the_checked_in_files() {
 }
 
 #[test]
+fn no_fast_file_is_checked_in_for_a_case_without_maps() {
+    for (name, case) in catalog::<f64>() {
+        if has_maps(&case) {
+            continue;
+        }
+        let path = emitted_path(&fast_name(name));
+        assert!(!path.exists(), "{name} has no maps, yet {path:?} exists");
+    }
+}
+
+#[test]
 fn emitted_text_is_independent_of_the_element() {
     for ((name, narrow), (_, wide)) in catalog::<f32>().into_iter().zip(catalog::<f64>()) {
-        let narrow = narrow.plan().emit_rust(name).expect("the f32 plan emits");
-        let wide = wide.plan().emit_rust(name).expect("the f64 plan emits");
+        let narrow = emitted_files(name, &narrow);
+        let wide = emitted_files(name, &wide);
         assert_eq!(
-            narrow, wide,
-            "{name}: the f32 and f64 plans emit different text"
+            narrow.len(),
+            wide.len(),
+            "{name}: the element changed the files"
+        );
+        for ((file, narrow), (_, wide)) in narrow.iter().zip(&wide) {
+            assert_eq!(
+                narrow, wide,
+                "{file}: the f32 and f64 plans emit different text"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_case_without_maps_reads_alike_under_both_postures() {
+    for (name, case) in catalog::<f64>() {
+        if has_maps(&case) {
+            continue;
+        }
+        let exact = case
+            .exact_plan()
+            .emit_rust(name)
+            .expect("the exact plan emits");
+        let fast = case
+            .fast_plan()
+            .emit_rust(name)
+            .expect("the fast plan emits");
+        assert_eq!(
+            fast, exact,
+            "{name}: the posture changed a text without maps"
         );
     }
 }
 
 #[test]
-fn emitted_text_is_independent_of_the_numerics_posture() {
+fn a_fast_text_is_the_exact_text_with_fast_maps() {
     for (name, case) in catalog::<f64>() {
-        let fast = case.plan().emit_rust(name).expect("the plan emits");
+        if !has_maps(&case) {
+            continue;
+        }
         let exact = case
             .exact_plan()
             .emit_rust(name)
             .expect("the exact plan emits");
-        assert_eq!(fast, exact, "{name}: the numerics posture changed the text");
+        let fast = case
+            .fast_plan()
+            .emit_rust(name)
+            .expect("the fast plan emits");
+        assert_ne!(
+            fast, exact,
+            "{name}: a case with maps reads alike under both postures"
+        );
+        assert!(
+            !exact.contains("fast("),
+            "{name}: the exact text reads a map fast"
+        );
+        assert_eq!(
+            exact_spelling(&fast),
+            exact,
+            "{name}: the fast text differs from the exact one beyond its maps"
+        );
     }
 }
 
@@ -112,7 +226,7 @@ fn recorded_gradients_are_returned() {
             );
             continue;
         };
-        let text = case.plan().emit_rust(name).expect("the plan emits");
+        let text = case.exact_plan().emit_rust(name).expect("the plan emits");
         let results = case.results();
         assert!(results.contains(&loss), "{name}: the loss is not returned");
         for &(_, gradient) in &case.gradients {
@@ -129,7 +243,7 @@ fn recorded_gradients_are_returned() {
 #[test]
 fn emitted_signature_follows_the_entry() {
     for (name, case) in catalog::<f64>() {
-        let text = case.plan().emit_rust(name).expect("the plan emits");
+        let text = case.exact_plan().emit_rust(name).expect("the plan emits");
         let volume = |symbol| case.network.node(symbol).shape().volume();
         for &input in &case.inputs {
             let argument = if case.selections.contains(&input) {
@@ -160,7 +274,7 @@ fn emitted_signature_follows_the_entry() {
 #[test]
 fn emitted_text_follows_the_function_name() {
     let case = cases::scalars::<f64>();
-    let plan = case.plan();
+    let plan = case.exact_plan();
     let first = plan.emit_rust("first").expect("the plan emits");
     let second = plan.emit_rust("second").expect("the plan emits");
     assert!(first.contains("pub fn first<"));
@@ -231,5 +345,5 @@ fn an_input_read_as_a_selection_and_for_its_elements_is_refused() {
 #[should_panic(expected = "cannot name a Rust function")]
 fn a_function_name_must_be_an_identifier() {
     let case = cases::scalars::<f64>();
-    let _ = case.plan().emit_rust("not an identifier");
+    let _ = case.exact_plan().emit_rust("not an identifier");
 }

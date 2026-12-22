@@ -7,8 +7,52 @@ use super::view::{View, Walk};
 pub(super) enum Unary {
     /// Negation.
     Neg,
-    /// One transcendental of the map vocabulary.
-    Map(MapOperation),
+    /// One transcendental of the map vocabulary, read exactly or as
+    /// the `Fast` posture reads it.
+    Map(MapOperation, Reading),
+}
+
+/// How emitted code computes a map: the plan's numerics posture, as
+/// the one place it reaches the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reading {
+    /// The element's exact method: the interpreter's bits.
+    Exact,
+    /// The element's `fast` reading, within the envelope of the exact
+    /// method.
+    Fast,
+}
+
+impl Reading {
+    /// Renders the method call that applies `operation`, without its
+    /// receiver.
+    ///
+    /// The exact reading calls the element's own method. The fast
+    /// reading names the operation to the element's
+    /// [`fast`](crate::Elementary::fast) hook for every operation,
+    /// not only the ones an element accelerates today: the hook
+    /// answers exactly where it has no kernel, so the text stays the
+    /// `Fast` reading whatever kernels an element later grows.
+    pub(super) fn call(self, operation: MapOperation) -> String {
+        match self {
+            Reading::Fast => format!("fast(topos::MapOperation::{operation:?})"),
+            Reading::Exact => {
+                let method = match operation {
+                    MapOperation::Exp => "exp",
+                    MapOperation::Ln => "ln",
+                    MapOperation::Sqrt => "sqrt",
+                    MapOperation::Tanh => "tanh",
+                    MapOperation::Sin => "sin",
+                    MapOperation::Cos => "cos",
+                    MapOperation::Log1p => "log1p",
+                    MapOperation::Expm1 => "expm1",
+                    MapOperation::Erf => "erf",
+                    MapOperation::ErfDerivative => "erf_derivative",
+                };
+                format!("{method}()")
+            }
+        }
+    }
 }
 
 /// An elementwise operation of two operands, in recorded order.
@@ -113,21 +157,13 @@ impl Expression {
                 let operand = operand.rendered(walk);
                 Rendered::loose(format!("-{}", operand.grouped()))
             }
-            Expression::Unary(Unary::Map(operation), operand) => {
+            Expression::Unary(Unary::Map(operation, reading), operand) => {
                 let operand = operand.rendered(walk);
-                let method = match operation {
-                    MapOperation::Exp => "exp",
-                    MapOperation::Ln => "ln",
-                    MapOperation::Sqrt => "sqrt",
-                    MapOperation::Tanh => "tanh",
-                    MapOperation::Sin => "sin",
-                    MapOperation::Cos => "cos",
-                    MapOperation::Log1p => "log1p",
-                    MapOperation::Expm1 => "expm1",
-                    MapOperation::Erf => "erf",
-                    MapOperation::ErfDerivative => "erf_derivative",
-                };
-                Rendered::tight(format!("{}.{method}()", operand.grouped()))
+                Rendered::tight(format!(
+                    "{}.{}",
+                    operand.grouped(),
+                    reading.call(*operation)
+                ))
             }
             Expression::Binary(operation, left, right) => {
                 let left = left.rendered(walk);

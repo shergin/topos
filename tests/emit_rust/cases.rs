@@ -34,22 +34,27 @@ pub struct Case<E> {
 }
 
 impl<E: Element> Case<E> {
-    /// Lowers the case's entry: its roots, then its observes.
-    pub fn plan(&self) -> Plan<E> {
+    /// Lowers the case's entry, its roots then its observes, under
+    /// `numerics`.
+    pub fn plan(&self, numerics: Numerics) -> Plan<E> {
         self.network
             .entry(self.roots.iter().copied())
             .observe(self.observes.iter().copied())
+            .numerics(numerics)
             .lower()
     }
 
-    /// Lowers the case's entry under `Numerics::Exact`, where the
-    /// plan's fused kernels compute the reference bits.
+    /// Lowers the case's entry under `Numerics::Exact`: every map is
+    /// the element's exact method, and the plan's fused kernels
+    /// compute the reference bits.
     pub fn exact_plan(&self) -> Plan<E> {
-        self.network
-            .entry(self.roots.iter().copied())
-            .observe(self.observes.iter().copied())
-            .numerics(Numerics::Exact)
-            .lower()
+        self.plan(Numerics::Exact)
+    }
+
+    /// Lowers the case's entry under `Numerics::Fast`, the default:
+    /// every map is the element's `fast` reading.
+    pub fn fast_plan(&self) -> Plan<E> {
+        self.plan(Numerics::Fast)
     }
 
     /// Returns the declared results in the order the emitted function
