@@ -44,7 +44,7 @@ The weights do not appear in the text. `Plan::sources` packs them into one block
 
 The intended workflow is a checked-in generated file: a small generator writes the text to a `.rs` file you commit, and the serving code includes it. [`emit_rust.rs`](../../examples/#emit_rust) is that loop end to end, with the call timed against `Plan::forward`.
 
-Dense, convolutional, and attention networks lower, as do a dense network's loss and its recorded gradient. The gradient of a convolution and the embedding lookups do not lower yet and answer `EmitError::Unsupported`. Every value lives on the stack, which suits small models; a large one can overflow it.
+Every operation lowers, so dense, convolutional, attention, and embedding models emit, and so do their losses with the recorded gradients. An embedding lookup, which picks rows of a table by number (one row per token id, say), takes those row numbers as a plain `&[usize; count]` argument rather than as a matrix, and the function checks each one against the table when it runs; row numbers recorded as a constant in the model were checked when they were built. Two unusual plans are refused with errors of their own: a lookup whose row numbers the model computes (`EmitError::SelectionSource`), and an input used both as row numbers and as an ordinary matrix (`EmitError::SelectionElements`). Every value lives on the stack, which suits small models; a large one can overflow it.
 
 ## Conformance
 

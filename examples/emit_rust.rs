@@ -28,9 +28,9 @@
 //! It closes by timing the function against `Plan::forward` and
 //! counting the heap allocations each makes per call.
 //!
-//! Convolutional and attention networks lower to Rust as well and
-//! match the interpreter bit for bit; the timings here are for the
-//! small dense network only.
+//! Every operation lowers, so convolutional, attention, and embedding
+//! models emit too and match the interpreter bit for bit; the timings
+//! here are for the small dense network only.
 //!
 //! One caveat comes from keeping the generator and the serving code in
 //! one binary, for the sake of a single example. A model change that

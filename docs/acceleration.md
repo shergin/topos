@@ -206,12 +206,15 @@ bitwise, in `f32` and `f64`.
 
 Limits today:
 
-- Dense, convolutional, and attention networks lower, and so does
-  a dense network's loss with its recorded gradient. `Fold` (the
-  gradient of sliding windows, so of a convolution) and the
-  lookups `Gather` and `Scatter` (embeddings) answer
-  `EmitError::Unsupported`. Only the dense case above has been
-  timed.
+- Every operation lowers: dense, convolutional, attention, and
+  embedding models, and their recorded gradients. An embedding
+  lookup (picking rows of a table by number, such as one row per
+  token id) takes its row numbers as an `&[usize; count]` argument,
+  checked against the table when the function runs. Two unusual
+  plans are refused: a lookup whose row numbers the model computes
+  (`EmitError::SelectionSource`), and an input used both as row
+  numbers and as an ordinary matrix (`EmitError::SelectionElements`).
+  Only the dense case above has been timed.
 - Every value lives in an array on the stack. A call uses at most
   the summed volume of the plan's scheduled values, and less where
   a chain fuses or a layout operation writes nothing. That suits

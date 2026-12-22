@@ -18,19 +18,31 @@ The format is based on [Keep a Changelog], and this project adheres to
   matrix product is one call of the reference kernel (once per batch
   position when batched), sums fold in the interpreter's order, and
   the fused `log_softmax` and `logsumexp` are the interpreter's
-  formula. The function therefore computes the bits of
+  formula. An embedding lookup (`Gather`, which picks rows of a
+  table by number, such as one row per token id) and its gradient
+  (`Scatter`) read their *selection*, the list of row numbers, as
+  plain indices and never as a one-hot matrix: a selection input
+  becomes an argument `&[usize; count]`, whose indices are checked
+  against the table's row count when the function runs; a recorded
+  constant's indices were checked when it was built and are not
+  checked again. The function therefore computes the bits of
   `Network::forward`, and a call keeps every value on the stack.
-  Everything a dense, convolutional, or attention network evaluates
-  lowers, and so does a dense network's loss with its recorded
-  gradient. `Fold` (the adjoint of sliding windows, so a
-  convolution's gradient) and the lookups `Gather` and `Scatter`
-  answer `EmitError::Unsupported`. The emitted files under
-  `tests/emitted/` are checked in, pinned as text by one test target,
+  Every operation lowers, so a whole training step's loss and
+  gradients emit for dense, convolutional, attention, and embedding
+  models alike. Two unusual plans are refused with errors of their
+  own: `EmitError::SelectionSource`, a lookup whose selection the
+  model computes instead of taking it as an input or a recorded
+  constant (it names both nodes), and `EmitError::SelectionElements`,
+  an input used both as a selection and as an ordinary matrix. The
+  emitted files under `tests/emitted/` are checked in, pinned as text by one test target,
   and compiled and compared bitwise with the interpreter in `f32` and
   `f64` by another.
 - `Plan::sources(&parameters)` packs every parameter and leaf an
   emitted function reads into one contiguous `Sources` block, in
-  schedule order. Packing is the one step that validates and
+  schedule order. A selection recorded as a constant (positions, for
+  instance) goes into a second block of row indices, which the
+  function reads through `Sources::indices` under the same
+  fingerprint check as `Sources::of`. Packing is the one step that validates and
   allocates; pack again after the weights change, while the old block
   keeps serving the values it was packed from.
 - `Plan::fingerprint()` returns a `Fingerprint`, a 64-bit FNV-1a hash
@@ -69,7 +81,10 @@ The format is based on [Keep a Changelog], and this project adheres to
   by row as before and measures the same. The default build's
   square-product rate in `docs/acceleration.md` is updated.
 - `EmitError::Unsupported` now reads "which this emission does not
-  lower yet", since it serves both emission targets.
+  lower yet", since it serves both emission targets. It is reserved
+  for operations added in the future: every current operation lowers
+  in both. The two lookup refusals of Rust emission have variants of
+  their own, `SelectionSource` and `SelectionElements`.
 
 ## [0.13.2] - 2026-12-18
 
