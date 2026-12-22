@@ -18,6 +18,10 @@ pub(super) enum Walk {
     /// The nested position with one axis held at its first element:
     /// the seed of a reduction along that axis.
     Seed(usize),
+    /// The nested position with one axis indexed by a named local of
+    /// the emitted code instead of its loop: the row a lookup
+    /// selected, the window a fold reads from.
+    Through(usize, &'static str),
 }
 
 /// A strided view over a named buffer of emitted code: the emit-time
@@ -91,6 +95,12 @@ impl View {
             .all(|(&extent, &stride)| extent == 1 || stride == 0)
     }
 
+    /// Returns whether a step along `axis` moves to another buffer
+    /// element: the axis has more than one position and a stride.
+    pub(super) fn advances(&self, axis: usize) -> bool {
+        self.layout.shape().axes()[axis] > 1 && self.layout.strides()[axis] != 0
+    }
+
     /// Returns whether a [`Walk::Flat`] loop can read this view.
     pub(super) fn walks_flat(&self) -> bool {
         self.is_flat() || self.is_uniform()
@@ -137,10 +147,14 @@ impl View {
                 if walk == Walk::Seed(axis) {
                     continue;
                 }
+                let index = match walk {
+                    Walk::Through(through, local) if through == axis => local.to_string(),
+                    _ => format!("index_{axis}"),
+                };
                 match (extent, stride) {
                     (1, _) | (_, 0) => {}
-                    (_, 1) => terms.push(format!("index_{axis}")),
-                    _ => terms.push(format!("index_{axis} * {stride}")),
+                    (_, 1) => terms.push(index),
+                    _ => terms.push(format!("{index} * {stride}")),
                 }
             }
         }

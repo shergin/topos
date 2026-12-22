@@ -17,6 +17,11 @@ mod cases;
 
 /// The checked-in functions, kept in a module of their own so their
 /// names cannot clash with the tests'.
+///
+/// Emitted code must compile without a single warning, so every
+/// warning rustc raises on it is an error here; the emitted items'
+/// own `#[allow(clippy::all)]` covers only clippy's style lints.
+#[deny(warnings)]
 mod emitted {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -69,6 +74,26 @@ mod emitted {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/emitted/heads.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/embedding.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/lookups.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/folds.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/degenerate.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/degenerate_lookups.rs"
     ));
 }
 
@@ -140,6 +165,17 @@ fn parameter_sets<E: Literal>(case: &Case<E>) -> Vec<Parameters<E>> {
     vec![initials, remapped]
 }
 
+/// What an emitted function was passed for one input, in the form
+/// the interpreter is fed the same input.
+enum Feed<E> {
+    /// The elements of a dense input, in row-major order.
+    Elements(Vec<E>),
+    /// The row indices of a selection input, which the interpreter is
+    /// fed as a one-hot `Tensor::selection` over the input's recorded
+    /// vocabulary.
+    Rows(Vec<usize>),
+}
+
 /// Asserts that `actual` holds exactly the bits of `expected`.
 fn assert_bitwise<E: Bits>(subject: &str, oracle: &str, expected: &Tensor<E>, actual: &[E]) {
     let expected = expected.to_vec();
@@ -172,16 +208,28 @@ fn assert_conforms<E: Bits>(
     case: &Case<E>,
     exact: &Plan<E>,
     parameters: &Parameters<E>,
-    feeds: &[&[E]],
+    feeds: &[Feed<E>],
     returned: &[&[E]],
 ) {
     let network = &case.network;
     let fed = || {
         case.inputs.iter().zip(feeds).map(|(&symbol, feed)| {
             let shape = network.node(symbol).shape().clone();
-            (symbol, Tensor::new(shape, feed.to_vec()))
+            let payload = match feed {
+                Feed::Elements(elements) => Tensor::new(shape, elements.clone()),
+                Feed::Rows(rows) => Tensor::selection(rows.clone(), shape.axes()[1], E::from(1.0)),
+            };
+            (symbol, payload)
         })
     };
+    for (&symbol, feed) in case.inputs.iter().zip(feeds) {
+        let rows = matches!(feed, Feed::Rows(_));
+        assert_eq!(
+            rows,
+            case.selections.contains(&symbol),
+            "{subject}: an input is fed in the wrong form"
+        );
+    }
     let results = case.results();
     assert_eq!(results.len(), returned.len(), "{subject}: result count");
 
@@ -220,7 +268,7 @@ fn assert_conforms<E: Bits>(
 fn assert_case_conforms<E: Bits>(
     subject: &str,
     case: &Case<E>,
-    mut call: impl FnMut(&Sources<E>, usize) -> (Vec<Vec<E>>, Vec<Vec<E>>),
+    mut call: impl FnMut(&Sources<E>, usize) -> (Vec<Feed<E>>, Vec<Vec<E>>),
 ) {
     let plan = case.plan();
     let exact = case.exact_plan();
@@ -228,7 +276,6 @@ fn assert_case_conforms<E: Bits>(
         let sources = plan.sources(parameters);
         for feed in 0..FEEDS {
             let (inputs, returned) = call(&sources, feed);
-            let inputs: Vec<&[E]> = inputs.iter().map(Vec::as_slice).collect();
             let returned: Vec<&[E]> = returned.iter().map(Vec::as_slice).collect();
             let subject = format!("{subject}, parameter set {set}, feed {feed}");
             assert_conforms(&subject, case, &exact, parameters, &inputs, &returned);
@@ -241,7 +288,7 @@ fn mlp_relu_conforms<E: Bits>() {
     assert_case_conforms("mlp_relu", &case, |sources, feed| {
         let input = self::feed::<E, 32>(feed, 0);
         let output = emitted::mlp_relu(sources, &input);
-        (vec![input.to_vec()], vec![output.to_vec()])
+        (vec![Feed::Elements(input.to_vec())], vec![output.to_vec()])
     });
 }
 
@@ -250,7 +297,10 @@ fn mlp_tanh_batch_conforms<E: Bits>() {
     assert_case_conforms("mlp_tanh_batch", &case, |sources, feed| {
         let input = self::feed::<E, 32>(feed, 0);
         let (output, hidden) = emitted::mlp_tanh_batch(sources, &input);
-        (vec![input.to_vec()], vec![output.to_vec(), hidden.to_vec()])
+        (
+            vec![Feed::Elements(input.to_vec())],
+            vec![output.to_vec(), hidden.to_vec()],
+        )
     });
 }
 
@@ -266,7 +316,13 @@ fn elementwise_conforms<E: Bits>() {
             power.to_vec(),
             quotient.to_vec(),
         ];
-        (vec![left.to_vec(), right.to_vec()], returned)
+        (
+            vec![
+                Feed::Elements(left.to_vec()),
+                Feed::Elements(right.to_vec()),
+            ],
+            returned,
+        )
     });
 }
 
@@ -287,7 +343,7 @@ fn views_conforms<E: Bits>() {
             echoed.to_vec(),
             weights.to_vec(),
         ];
-        (vec![input.to_vec()], returned)
+        (vec![Feed::Elements(input.to_vec())], returned)
     });
 }
 
@@ -298,7 +354,10 @@ fn inputs_only_conforms<E: Bits>() {
         let right = self::feed::<E, 6>(feed, 1);
         let (product, difference) = emitted::inputs_only(sources, &left, &right);
         (
-            vec![left.to_vec(), right.to_vec()],
+            vec![
+                Feed::Elements(left.to_vec()),
+                Feed::Elements(right.to_vec()),
+            ],
             vec![product.to_vec(), difference.to_vec()],
         )
     });
@@ -311,7 +370,10 @@ fn scalars_conforms<E: Bits>() {
         let target = self::feed::<E, 1>(feed, 1);
         let (squashed, residual) = emitted::scalars(sources, &input, &target);
         (
-            vec![input.to_vec(), target.to_vec()],
+            vec![
+                Feed::Elements(input.to_vec()),
+                Feed::Elements(target.to_vec()),
+            ],
             vec![squashed.to_vec(), residual.to_vec()],
         )
     });
@@ -322,7 +384,7 @@ fn wide_conforms<E: Bits>() {
     assert_case_conforms("wide", &case, |sources, feed| {
         let input = self::feed::<E, 60>(feed, 0);
         let output = emitted::wide(sources, &input);
-        (vec![input.to_vec()], vec![output.to_vec()])
+        (vec![Feed::Elements(input.to_vec())], vec![output.to_vec()])
     });
 }
 
@@ -340,7 +402,13 @@ fn training_conforms<E: Bits>() {
             output_weights.to_vec(),
             output_bias.to_vec(),
         ];
-        (vec![input.to_vec(), target.to_vec()], returned)
+        (
+            vec![
+                Feed::Elements(input.to_vec()),
+                Feed::Elements(target.to_vec()),
+            ],
+            returned,
+        )
     });
 }
 
@@ -376,7 +444,7 @@ fn reductions_conform<E: Bits>() {
             single.to_vec(),
             permuted.to_vec(),
         ];
-        (vec![input.to_vec()], returned)
+        (vec![Feed::Elements(input.to_vec())], returned)
     });
 }
 
@@ -386,7 +454,7 @@ fn convolution_conforms<E: Bits>() {
         let image = self::feed::<E, 384>(feed, 0);
         let (pooled, features) = emitted::convolution(sources, &image);
         (
-            vec![image.to_vec()],
+            vec![Feed::Elements(image.to_vec())],
             vec![pooled.to_vec(), features.to_vec()],
         )
     });
@@ -397,7 +465,10 @@ fn convolution_strided_conforms<E: Bits>() {
     assert_case_conforms("convolution_strided", &case, |sources, feed| {
         let image = self::feed::<E, 98>(feed, 0);
         let features = emitted::convolution_strided(sources, &image);
-        (vec![image.to_vec()], vec![features.to_vec()])
+        (
+            vec![Feed::Elements(image.to_vec())],
+            vec![features.to_vec()],
+        )
     });
 }
 
@@ -413,7 +484,13 @@ fn batched_conforms<E: Bits>() {
             padded.to_vec(),
             scores.to_vec(),
         ];
-        (vec![query.to_vec(), lone.to_vec()], returned)
+        (
+            vec![
+                Feed::Elements(query.to_vec()),
+                Feed::Elements(lone.to_vec()),
+            ],
+            returned,
+        )
     });
 }
 
@@ -445,7 +522,7 @@ fn heads_conform<E: Bits>() {
             loss.to_vec(),
             gradient.to_vec(),
         ];
-        (vec![input.to_vec()], returned)
+        (vec![Feed::Elements(input.to_vec())], returned)
     });
 }
 
@@ -507,6 +584,175 @@ fn heads_conform_in_f64() {
 #[test]
 fn heads_conform_in_f32() {
     heads_conform::<f32>();
+}
+
+/// The fed token rows, by feed: repeated rows that accumulate in the
+/// scatter, the first and the last row of the vocabulary, and rows
+/// all equal.
+const TOKENS: [[usize; 4]; FEEDS] = [[3, 6, 3, 0], [0, 0, 0, 0], [6, 5, 4, 3], [6, 6, 0, 6]];
+
+fn embedding_conforms<E: Bits>() {
+    let case = cases::embedding::<E>();
+    assert_case_conforms("embedding", &case, |sources, feed| {
+        let tokens = TOKENS[feed];
+        let (output, loss, table, position_table, head) = emitted::embedding(sources, &tokens);
+        let returned = vec![
+            output.to_vec(),
+            loss.to_vec(),
+            table.to_vec(),
+            position_table.to_vec(),
+            head.to_vec(),
+        ];
+        (vec![Feed::Rows(tokens.to_vec())], returned)
+    });
+}
+
+fn lookups_conform<E: Bits>() {
+    let case = cases::lookups::<E>();
+    assert_case_conforms("lookups", &case, |sources, feed| {
+        let one = [[2], [0], [3], [1]][feed];
+        let (routed, single, strided, ranked, dense, scattered) = emitted::lookups(sources, &one);
+        let returned = vec![
+            routed.to_vec(),
+            single.to_vec(),
+            strided.to_vec(),
+            ranked.to_vec(),
+            dense.to_vec(),
+            scattered.to_vec(),
+        ];
+        (vec![Feed::Rows(one.to_vec())], returned)
+    });
+}
+
+fn folds_conform<E: Bits>() {
+    let case = cases::folds::<E>();
+    assert_case_conforms("folds", &case, |sources, feed| {
+        let image = self::feed::<E, 98>(feed, 0);
+        let (loss, overlapping, dilated, whole, first, first_bias, second, second_bias) =
+            emitted::folds(sources, &image);
+        let returned = vec![
+            loss.to_vec(),
+            overlapping.to_vec(),
+            dilated.to_vec(),
+            whole.to_vec(),
+            first.to_vec(),
+            first_bias.to_vec(),
+            second.to_vec(),
+            second_bias.to_vec(),
+        ];
+        (vec![Feed::Elements(image.to_vec())], returned)
+    });
+}
+
+#[test]
+fn embedding_conforms_in_f64() {
+    embedding_conforms::<f64>();
+}
+
+#[test]
+fn embedding_conforms_in_f32() {
+    embedding_conforms::<f32>();
+}
+
+#[test]
+fn lookups_conform_in_f64() {
+    lookups_conform::<f64>();
+}
+
+#[test]
+fn lookups_conform_in_f32() {
+    lookups_conform::<f32>();
+}
+
+#[test]
+fn folds_conform_in_f64() {
+    folds_conform::<f64>();
+}
+
+#[test]
+fn folds_conform_in_f32() {
+    folds_conform::<f32>();
+}
+
+fn degenerate_conforms<E: Bits>() {
+    let case = cases::degenerate::<E>();
+    assert_case_conforms("degenerate", &case, |sources, feed| {
+        let input = self::feed::<E, 6>(feed, 0);
+        let (
+            unit_fold,
+            unit_windows,
+            unit_sum,
+            one_element,
+            unit_softmax,
+            unit_batch,
+            unpadded,
+            unchanged,
+        ) = emitted::degenerate(sources, &input);
+        let returned = vec![
+            unit_fold.to_vec(),
+            unit_windows.to_vec(),
+            unit_sum.to_vec(),
+            one_element.to_vec(),
+            unit_softmax.to_vec(),
+            unit_batch.to_vec(),
+            unpadded.to_vec(),
+            unchanged.to_vec(),
+        ];
+        (vec![Feed::Elements(input.to_vec())], returned)
+    });
+}
+
+fn degenerate_lookups_conform<E: Bits>() {
+    let case = cases::degenerate_lookups::<E>();
+    assert_case_conforms("degenerate_lookups", &case, |sources, _| {
+        let (
+            collapsed,
+            repeated,
+            from_broadcast,
+            single,
+            broadcast_then_table,
+            table_after_broadcast,
+            table_then_broadcast,
+            broadcast_after_table,
+            before_scatter,
+            scattered,
+            after_scatter,
+        ) = emitted::degenerate_lookups(sources);
+        let returned = vec![
+            collapsed.to_vec(),
+            repeated.to_vec(),
+            from_broadcast.to_vec(),
+            single.to_vec(),
+            broadcast_then_table.to_vec(),
+            table_after_broadcast.to_vec(),
+            table_then_broadcast.to_vec(),
+            broadcast_after_table.to_vec(),
+            before_scatter.to_vec(),
+            scattered.to_vec(),
+            after_scatter.to_vec(),
+        ];
+        (Vec::new(), returned)
+    });
+}
+
+#[test]
+fn degenerate_lookups_conform_in_f64() {
+    degenerate_lookups_conform::<f64>();
+}
+
+#[test]
+fn degenerate_lookups_conform_in_f32() {
+    degenerate_lookups_conform::<f32>();
+}
+
+#[test]
+fn degenerate_conforms_in_f64() {
+    degenerate_conforms::<f64>();
+}
+
+#[test]
+fn degenerate_conforms_in_f32() {
+    degenerate_conforms::<f32>();
 }
 
 #[test]
@@ -604,7 +850,7 @@ fn sources_from_a_second_recording_are_accepted() {
         &first,
         &first.exact_plan(),
         first_parameters,
-        &[&input],
+        &[Feed::Elements(input.to_vec())],
         &[&output],
     );
 }
@@ -724,4 +970,38 @@ fn an_emitted_training_step_allocates_nothing() {
     let after = allocations();
     black_box(step);
     assert_eq!(after - before, 0, "a loss-and-gradients call allocated");
+}
+
+#[test]
+#[should_panic(expected = "a selection index is outside the vocabulary")]
+fn a_gathered_index_outside_the_vocabulary_is_refused() {
+    let case = cases::embedding::<f64>();
+    let sources = case.plan().sources(&case.network.parameters());
+    let _ = emitted::embedding(&sources, &[1, 7, 2, 3]);
+}
+
+#[test]
+#[should_panic(expected = "a selection index is outside the vocabulary")]
+fn a_scattered_index_outside_the_vocabulary_is_refused() {
+    // The `lookups` function scatters by its fed selection before it
+    // gathers by it, so the scatter's check is the one that fires.
+    let case = cases::lookups::<f64>();
+    let sources = case.plan().sources(&case.network.parameters());
+    let _ = emitted::lookups(&sources, &[4]);
+}
+
+#[test]
+fn an_embedding_call_allocates_nothing() {
+    let case = cases::embedding::<f64>();
+    let sources = case.plan().sources(&case.network.parameters());
+    let tokens = TOKENS[0];
+    let before = allocations();
+    let step = emitted::embedding(black_box(&sources), black_box(&tokens));
+    let after = allocations();
+    black_box(step);
+    assert_eq!(
+        after - before,
+        0,
+        "a call with gathers and scatters allocated"
+    );
 }

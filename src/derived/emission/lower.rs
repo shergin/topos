@@ -30,15 +30,40 @@ use super::builder::{
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum EmitError {
-    /// A node's operation has no lowering in the emission asked for.
-    /// Every current operation lowers to StableHLO; Rust emission
-    /// lowers the dense subset it documents.
+    /// A node's operation has no lowering in the emission asked for;
+    /// reserved for future operations, since every current operation
+    /// lowers in both emissions.
     #[error("node {node} records {operation}, which this emission does not lower yet")]
     Unsupported {
         /// The node's plan index.
         node: usize,
         /// The operation's recorded name.
         operation: &'static str,
+    },
+    /// A lookup takes its selection from a node that is neither a
+    /// scheduled input nor a leaf. A selection crosses into emitted
+    /// Rust as row indices, and only those two carry any.
+    #[error(
+        "node {node} looks rows up through node {selection}, which is neither an input \
+         nor a leaf; Rust emission reads a selection's row indices from one of those"
+    )]
+    SelectionSource {
+        /// The plan index of the `Gather` or `Scatter`.
+        node: usize,
+        /// The plan index of its selection operand.
+        selection: usize,
+    },
+    /// An input is read both as a selection and for its elements. A
+    /// selection input is an argument of row indices; reading it as a
+    /// matrix as well would take a second argument that the caller
+    /// has to keep in step with the first.
+    #[error(
+        "node {node} is an input read both as a selection and for its elements; Rust \
+         emission takes a selection input as row indices alone"
+    )]
+    SelectionElements {
+        /// The input's plan index.
+        node: usize,
     },
 }
 

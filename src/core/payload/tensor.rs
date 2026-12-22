@@ -81,7 +81,7 @@ impl<Element> Tensor<Element> {
     ///
     /// # Panics
     /// Panics if `self` is not a selection built with [`Tensor::selection`].
-    fn selection_indices(&self) -> &[usize] {
+    pub(crate) fn selection_indices(&self) -> &[usize] {
         match &self.storage {
             Storage::Selection { indices, .. } => indices,
             _ => panic!("gather requires a selection tensor built with `Tensor::selection`"),

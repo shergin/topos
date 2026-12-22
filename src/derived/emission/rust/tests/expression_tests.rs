@@ -249,3 +249,31 @@ fn a_receiver_renders_under_the_walk_it_is_given() {
     assert_eq!(sum.receiver(Walk::First), "(a[0] + b[0])");
     assert_eq!(sum.receiver(Walk::Seed(1)), "(a[index_0] + b[index_0])");
 }
+
+/// Returns a read of a `[2, 3]` buffer named `name` repeated down its
+/// rows: axis 0 moves nothing.
+fn repeated(name: &str) -> Expression {
+    let layout = Layout::contiguous(Shape::new([3])).broadcast_along(0, &Shape::new([2, 3]));
+    Expression::Read(View::borrowed(name.to_string(), layout))
+}
+
+#[test]
+fn a_read_advances_where_its_view_moves() {
+    assert!(strided("a").advances(0));
+    assert!(strided("a").advances(1));
+    assert!(!repeated("a").advances(0));
+    assert!(repeated("a").advances(1));
+}
+
+#[test]
+fn a_unary_advances_where_its_operand_does() {
+    assert!(!unary(Unary::Neg, repeated("a")).advances(0));
+    assert!(unary(Unary::Map(MapOperation::Exp), strided("a")).advances(0));
+}
+
+#[test]
+fn a_binary_advances_where_either_side_does() {
+    assert!(binary(Binary::Add, repeated("a"), strided("b")).advances(0));
+    assert!(binary(Binary::Mul, strided("a"), repeated("b")).advances(0));
+    assert!(!binary(Binary::Sub, repeated("a"), repeated("b")).advances(0));
+}

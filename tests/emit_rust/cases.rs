@@ -19,6 +19,9 @@ pub struct Case<E> {
     pub network: Network<E>,
     /// The inputs, in recording order.
     pub inputs: Vec<Symbol>,
+    /// The inputs fed as selections, which the emitted function takes
+    /// as row indices.
+    pub selections: Vec<Symbol>,
     /// The entry's roots.
     pub roots: Vec<Symbol>,
     /// The entry's observes, returned after the roots.
@@ -99,6 +102,7 @@ pub fn mlp_relu<E: Literal>() -> Case<E> {
     Case {
         network: tape.into_network(),
         inputs: vec![input],
+        selections: Vec::new(),
         roots: vec![output],
         observes: Vec::new(),
         loss: None,
@@ -123,6 +127,7 @@ pub fn mlp_tanh_batch<E: Literal>() -> Case<E> {
     Case {
         network: tape.into_network(),
         inputs: vec![input],
+        selections: Vec::new(),
         roots: vec![output],
         observes: vec![hidden],
         loss: None,
@@ -162,6 +167,7 @@ pub fn elementwise<E: Literal>() -> Case<E> {
     Case {
         network: tape.into_network(),
         inputs,
+        selections: Vec::new(),
         roots,
         observes,
         loss: None,
@@ -213,6 +219,7 @@ pub fn views<E: Literal>() -> Case<E> {
     Case {
         network: tape.into_network(),
         inputs,
+        selections: Vec::new(),
         roots,
         observes,
         loss: None,
@@ -233,6 +240,7 @@ pub fn inputs_only<E: Literal>() -> Case<E> {
     Case {
         network: tape.into_network(),
         inputs,
+        selections: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: None,
@@ -255,6 +263,7 @@ pub fn scalars<E: Literal>() -> Case<E> {
     Case {
         network: tape.into_network(),
         inputs,
+        selections: Vec::new(),
         roots,
         observes,
         loss: None,
@@ -276,6 +285,7 @@ pub fn wide<E: Literal>() -> Case<E> {
     Case {
         network: tape.into_network(),
         inputs,
+        selections: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: None,
@@ -312,6 +322,7 @@ pub fn training<E: Literal>() -> Case<E> {
     Case {
         network: tape.into_network(),
         inputs,
+        selections: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: Some(loss),
@@ -350,6 +361,7 @@ pub fn reductions<E: Literal>() -> Case<E> {
     Case {
         network: tape.into_network(),
         inputs,
+        selections: Vec::new(),
         roots,
         observes,
         loss: None,
@@ -372,6 +384,7 @@ pub fn convolution<E: Literal>() -> Case<E> {
     Case {
         network: tape.into_network(),
         inputs,
+        selections: Vec::new(),
         roots,
         observes,
         loss: None,
@@ -391,6 +404,7 @@ pub fn convolution_strided<E: Literal>() -> Case<E> {
     Case {
         network: tape.into_network(),
         inputs,
+        selections: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: None,
@@ -417,6 +431,7 @@ pub fn batched<E: Literal>() -> Case<E> {
     Case {
         network: tape.into_network(),
         inputs,
+        selections: Vec::new(),
         roots,
         observes,
         loss: None,
@@ -466,9 +481,242 @@ pub fn heads<E: Literal>() -> Case<E> {
     Case {
         network: tape.into_network(),
         inputs,
+        selections: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: Some(loss),
         gradients,
+    }
+}
+
+/// Returns a one-hot selection of `rows` over `vocabulary`.
+pub fn selection<E: Literal>(rows: &[usize], vocabulary: usize) -> Tensor<E> {
+    Tensor::selection(rows.to_vec(), vocabulary, E::from(1.0))
+}
+
+/// Token embeddings gathered by a fed selection plus position
+/// embeddings gathered by a selection leaf, a tanh, a head, a loss,
+/// and the recorded gradient for every parameter, where the gathers'
+/// adjoints scatter.
+pub fn embedding<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let tokens = tape.input(selection::<E>(&[0, 0, 0, 0], 7));
+    let positions = tape.leaf(selection::<E>(&[0, 1, 2, 1], 6));
+    let table = tape.parameter(ramp::<E>(&[7, 5], 1, 8.0));
+    let position_table = tape.parameter(ramp::<E>(&[6, 5], 2, 8.0));
+    let head = tape.parameter(ramp::<E>(&[5, 3], 3, 8.0));
+    let embedded = table.gather(tokens) + position_table.gather(positions);
+    let output = embedded.tanh().matmul(head);
+    let loss = (output * output).sum();
+    let adjoints = tape.differentiate(loss, [table, position_table, head]);
+    let gradients = adjoints.pairs().to_vec();
+    let mut roots = vec![output.symbol(), loss.symbol()];
+    roots.extend(gradients.iter().map(|&(_, gradient)| gradient));
+    let inputs = vec![tokens.symbol()];
+    let selections = vec![tokens.symbol()];
+    let loss = loss.symbol();
+    Case {
+        network: tape.into_network(),
+        inputs,
+        selections,
+        roots,
+        observes: Vec::new(),
+        loss: Some(loss),
+        gradients,
+    }
+}
+
+/// Lookups in their other shapes: a fed single-row selection that
+/// scatters before it gathers, gathers from a narrowed and from a
+/// rank-3 table, a selection leaf also read as a matrix, and a
+/// scatter of a deferred expression by a selection that repeats a
+/// row.
+pub fn lookups<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let one = tape.input(selection::<E>(&[0], 4));
+    let several = tape.leaf(selection::<E>(&[3, 0, 3], 4));
+    let table = tape.parameter(ramp::<E>(&[4, 6], 1, 8.0));
+    let cube = tape.parameter(ramp::<E>(&[4, 2, 3], 2, 8.0));
+    // Recorded first, so a fed index outside the vocabulary is caught
+    // by the scatter before any gather reads it.
+    let routed = (table.narrow(0, 1, 1) * table.narrow(0, 2, 1)).scatter(one);
+    let single = table.gather(one);
+    let strided = table.narrow(1, 1, 4).gather(several);
+    let ranked = cube.gather(several);
+    let dense = several.matmul(table);
+    let scattered = (ranked * ranked).scatter(several);
+    let inputs = vec![one.symbol()];
+    let selections = vec![one.symbol()];
+    let roots = [routed, single, strided, ranked, dense, scattered]
+        .map(|value| value.symbol())
+        .to_vec();
+    Case {
+        network: tape.into_network(),
+        inputs,
+        selections,
+        roots,
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// Two stacked convolutions with a loss and the recorded gradient for
+/// both kernels and both biases, where the windows' adjoints fold,
+/// plus direct folds of overlapping, strided, dilated, and whole-axis
+/// windows along an outer and the last axis.
+pub fn folds<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let image = tape.input(ramp::<E>(&[1, 2, 7, 7], 1, 8.0));
+    let first = tape.parameter(ramp::<E>(&[3, 2, 3, 3], 2, 16.0));
+    let first_bias = tape.parameter(ramp::<E>(&[3], 3, 16.0));
+    let second = tape.parameter(ramp::<E>(&[2, 3, 3, 3], 4, 16.0));
+    let second_bias = tape.parameter(ramp::<E>(&[2], 5, 16.0));
+    let hidden = conv2d(image, first, first_bias, 1, 1).tanh();
+    let output = conv2d(hidden, second, second_bias, 2, 1);
+    let loss = (output * output).sum();
+    let adjoints = tape.differentiate(loss, [first, first_bias, second, second_bias]);
+    let gradients = adjoints.pairs().to_vec();
+
+    // Overlapping windows of step two along the last axis, folded
+    // from a deferred elementwise operand.
+    let windows = image.unfold(3, 3, 2, 1);
+    let overlapping = (windows * windows).fold(3, 3, 2, 1, 7);
+    // Dilated windows along an outer axis.
+    let dilated = image.unfold(2, 2, 1, 3).fold(2, 2, 1, 3, 7);
+    // One window covering the whole last axis.
+    let whole = image.unfold(3, 7, 1, 1).fold(3, 7, 1, 1, 7);
+
+    let inputs = vec![image.symbol()];
+    let mut roots = vec![
+        loss.symbol(),
+        overlapping.symbol(),
+        dilated.symbol(),
+        whole.symbol(),
+    ];
+    roots.extend(gradients.iter().map(|&(_, gradient)| gradient));
+    let loss = loss.symbol();
+    Case {
+        network: tape.into_network(),
+        inputs,
+        selections: Vec::new(),
+        roots,
+        observes: Vec::new(),
+        loss: Some(loss),
+        gradients,
+    }
+}
+
+/// The shapes where emitted code has the least to do, which is where
+/// an unused name would appear: windows and reductions over extents
+/// of one, a batched product with unit batch axes, and layout
+/// operations that change nothing. The lookups of this kind are in
+/// [`degenerate_lookups`].
+pub fn degenerate<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let input = tape.input(ramp::<E>(&[2, 3], 1, 4.0));
+    let line = tape.parameter(ramp::<E>(&[3], 2, 8.0));
+    let one_row = tape.parameter(ramp::<E>(&[1, 4], 3, 8.0));
+    let column = tape.parameter(ramp::<E>(&[3, 1], 5, 8.0));
+    let left = tape.parameter(ramp::<E>(&[1, 1, 2, 3], 6, 8.0));
+    let right = tape.parameter(ramp::<E>(&[1, 1, 3, 2], 7, 8.0));
+
+    let unit_fold = input.narrow(1, 0, 1).unfold(1, 1, 1, 1).fold(1, 1, 1, 1, 1);
+    let unit_windows = input.unfold(1, 1, 1, 1).fold(1, 1, 1, 1, 3);
+    let unit_sum = one_row.sum_along(0);
+    let one_element = line.narrow(0, 1, 1).sum();
+    let unit_softmax = column.log_softmax(1);
+    let unit_batch = left.matmul(right);
+    let unpadded = (input * input).pad(1, 0, 3);
+    let unchanged = input.reshape([2, 3]).permute([0, 1]).narrow(1, 0, 3);
+
+    let inputs = vec![input.symbol()];
+    let roots = [
+        unit_fold,
+        unit_windows,
+        unit_sum,
+        one_element,
+        unit_softmax,
+        unit_batch,
+        unpadded,
+        unchanged,
+    ]
+    .map(|value| value.symbol())
+    .to_vec();
+    Case {
+        network: tape.into_network(),
+        inputs,
+        selections: Vec::new(),
+        roots,
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// Lookups whose selected row cannot matter, and leaves shared
+/// between such lookups and ordinary ones.
+///
+/// The degenerate lookups are a scatter into a vocabulary of one row
+/// of an operand whose rows are all the same, and gathers from a
+/// one-row table and from a table that is one row broadcast along
+/// axis 0, through constant selections of several rows and of a
+/// single row. Then two leaves are each read by a degenerate and an
+/// ordinary gather, in both orders, and a third is read first by a
+/// degenerate gather, then by a scatter into several rows, then by an
+/// ordinary gather, so a leaf's rows are first needed inside a
+/// scatter's block and again after it.
+pub fn degenerate_lookups<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let line = tape.parameter(ramp::<E>(&[3], 2, 8.0));
+    let one_row = tape.parameter(ramp::<E>(&[1, 4], 3, 8.0));
+    let row = tape.parameter(ramp::<E>(&[4], 4, 8.0));
+    let table = tape.parameter(ramp::<E>(&[5, 4], 5, 8.0));
+    let rows = tape.parameter(ramp::<E>(&[3, 2], 6, 8.0));
+    let same_twice = tape.leaf(selection::<E>(&[0, 0], 1));
+    let same_thrice = tape.leaf(selection::<E>(&[0, 0, 0], 1));
+    let spread = tape.leaf(selection::<E>(&[4, 0, 2], 5));
+    let lone = tape.leaf(selection::<E>(&[2], 5));
+    let degenerate_first = tape.leaf(selection::<E>(&[1, 3, 1], 5));
+    let ordinary_first = tape.leaf(selection::<E>(&[0, 4], 5));
+    let scattering = tape.leaf(selection::<E>(&[3, 1, 3], 5));
+
+    let collapsed = line.broadcast_along(0, 2).scatter(same_twice);
+    let repeated = one_row.gather(same_thrice);
+    let broadcast_table = row.broadcast_along(0, 5);
+    let from_broadcast = broadcast_table.gather(spread);
+    let single = broadcast_table.gather(lone);
+
+    let broadcast_then_table = broadcast_table.gather(degenerate_first);
+    let table_after_broadcast = table.gather(degenerate_first);
+    let table_then_broadcast = table.gather(ordinary_first);
+    let broadcast_after_table = broadcast_table.gather(ordinary_first);
+    let before_scatter = broadcast_table.gather(scattering);
+    let scattered = rows.scatter(scattering);
+    let after_scatter = table.gather(scattering);
+
+    let roots = [
+        collapsed,
+        repeated,
+        from_broadcast,
+        single,
+        broadcast_then_table,
+        table_after_broadcast,
+        table_then_broadcast,
+        broadcast_after_table,
+        before_scatter,
+        scattered,
+        after_scatter,
+    ]
+    .map(|value| value.symbol())
+    .to_vec();
+    Case {
+        network: tape.into_network(),
+        inputs: Vec::new(),
+        selections: Vec::new(),
+        roots,
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
     }
 }

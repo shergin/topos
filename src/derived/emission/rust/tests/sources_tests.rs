@@ -1,5 +1,7 @@
 use crate::{Fingerprint, Network, Plan, Symbol, Tape, Tensor};
 
+use super::Span;
+
 /// A recorded plan over every kind of source, with its network.
 struct Recorded {
     network: Network<f64>,
@@ -146,4 +148,108 @@ fn plans_of_one_structure_accept_each_others_sources() {
         sources.of(second_plan.fingerprint()),
         &[1.0, 2.0, 3.0, 4.0, 0.5, 0.5, 0.5, 0.5]
     );
+}
+
+/// Returns the `(node, start, len)` triples of `spans`.
+fn triples(spans: &[Span]) -> Vec<(usize, usize, usize)> {
+    spans
+        .iter()
+        .map(|span| (span.node, span.start, span.len))
+        .collect()
+}
+
+#[test]
+fn selection_leaves_pack_their_rows_in_schedule_order() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new(
+        [4, 2],
+        [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+    ));
+    let three = tape.leaf(Tensor::selection([2, 0, 1], 4, 1.0));
+    let one = tape.leaf(Tensor::selection([3], 4, 1.0));
+    let first = table.gather(three).symbol();
+    let second = table.gather(one).symbol();
+    let network = tape.into_network();
+    let plan = network.entry([first, second]).lower();
+    assert_eq!(triples(&plan.selection_spans()), [(1, 0, 3), (2, 3, 1)]);
+    assert_eq!(triples(&plan.source_spans()), [(0, 0, 8)]);
+    let sources = plan.sources(&network.parameters());
+    assert_eq!(sources.indices(plan.fingerprint()), &[2, 0, 1, 3]);
+    assert_eq!(
+        sources.of(plan.fingerprint()),
+        &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    );
+}
+
+#[test]
+fn a_leaf_read_for_its_elements_as_well_packs_into_both_blocks() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new(
+        [4, 2],
+        [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+    ));
+    let looked_up = tape.leaf(Tensor::selection([1, 2], 4, 1.0));
+    let both = tape.leaf(Tensor::selection([3, 0], 4, 1.0));
+    let dense = tape.leaf(Tensor::new([2, 4], [9.0; 8]));
+    let first = table.gather(looked_up).symbol();
+    let second = table.gather(both).symbol();
+    let sum = (both + dense).symbol();
+    let network = tape.into_network();
+    let plan = network.entry([first, second, sum]).lower();
+    assert_eq!(
+        triples(&plan.source_spans()),
+        [(0, 0, 8), (2, 8, 8), (3, 16, 8)]
+    );
+    assert_eq!(triples(&plan.selection_spans()), [(1, 0, 2), (2, 2, 2)]);
+    let sources = plan.sources(&network.parameters());
+    assert_eq!(sources.indices(plan.fingerprint()), &[1, 2, 3, 0]);
+    let mut expected = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    // The one-hot rows of the selection `[3, 0]` over four entries.
+    expected.extend([0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0]);
+    expected.extend([9.0; 8]);
+    assert_eq!(sources.of(plan.fingerprint()), expected.as_slice());
+}
+
+#[test]
+fn an_input_selection_packs_nothing() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 2], [0.0; 8]));
+    let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
+    let root = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let plan = network.entry([root]).lower();
+    assert!(plan.selection_spans().is_empty());
+    let sources = plan.sources(&network.parameters());
+    assert!(sources.indices(plan.fingerprint()).is_empty());
+}
+
+#[test]
+fn a_plan_without_selections_packs_an_empty_index_block() {
+    let Recorded { network, plan } = recorded();
+    assert!(plan.selection_spans().is_empty());
+    let sources = plan.sources(&network.parameters());
+    assert!(sources.indices(plan.fingerprint()).is_empty());
+}
+
+#[test]
+#[should_panic(expected = "emit it again from the current plan")]
+fn the_index_block_refuses_another_fingerprint() {
+    let Recorded { network, plan } = recorded();
+    let sources = plan.sources(&network.parameters());
+    sources.indices(Fingerprint::new(plan.fingerprint().bits() ^ 1));
+}
+
+#[test]
+#[should_panic(expected = "gather requires a selection tensor built with `Tensor::selection`")]
+fn packing_refuses_a_dense_leaf_read_as_a_selection() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 2], [0.0; 8]));
+    let selection = tape.leaf(Tensor::new(
+        [2, 4],
+        [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+    ));
+    let root = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let plan = network.entry([root]).lower();
+    plan.sources(&network.parameters());
 }

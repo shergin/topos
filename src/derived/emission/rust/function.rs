@@ -6,6 +6,24 @@ use crate::{Element, EmitError, Node, Opcode, Plan, Shape};
 use super::expression::{Binary, Expression, Unary};
 use super::view::{View, Walk};
 
+/// The row indices of a source that lookups read as a selection.
+#[derive(Debug, Clone)]
+struct Selection {
+    /// One index per row, as a view of the argument or of the packed
+    /// index block.
+    rows: View,
+    /// Whether the caller supplies the indices with each call. Those
+    /// are whatever was passed; a leaf's were checked against the
+    /// vocabulary when the selection was built.
+    fed: bool,
+    /// The statement binding a leaf's span of the index block, until
+    /// the first lookup that reads a row through it has written it.
+    /// A lookup whose target has one row, or one row repeated, reads
+    /// none, and a binding nothing reads would be an unused variable
+    /// in the caller's build.
+    binding: Option<String>,
+}
+
 /// The running state of one emission: what every scheduled node is in
 /// the code written so far, and that code.
 struct Emitter {
@@ -13,6 +31,12 @@ struct Emitter {
     /// `None` until the node is reached, and forever for nodes the
     /// schedule skips.
     values: Vec<Option<Expression>>,
+    /// Per plan index, the row indices of a source that lookups read
+    /// as a selection.
+    selections: Vec<Option<Selection>>,
+    /// Whether some statement written so far reads the packed index
+    /// block.
+    reads_indices: bool,
     /// Per plan index, whether the node may stay an unevaluated
     /// expression: exactly one consumer reads it, that consumer can
     /// compute it in passing, and the caller did not declare it a
@@ -66,18 +90,18 @@ impl Emitter {
             .expect("an operand read through its layout is materialized")
     }
 
-    /// Opens one loop per `(axis, extent)` pair, outermost first, and
-    /// returns the depth of the innermost body.
-    fn open(&mut self, looped: &[(usize, usize)]) -> usize {
-        for (depth, (axis, extent)) in looped.iter().enumerate() {
-            self.line(depth, &format!("for index_{axis} in 0..{extent} {{"));
+    /// Opens one loop per `(axis, extent)` pair at `base` depth,
+    /// outermost first, and returns the depth of the innermost body.
+    fn open(&mut self, base: usize, looped: &[(usize, usize)]) -> usize {
+        for (level, (axis, extent)) in looped.iter().enumerate() {
+            self.line(base + level, &format!("for index_{axis} in 0..{extent} {{"));
         }
-        looped.len()
+        base + looped.len()
     }
 
-    /// Closes the loops opened down to `depth`.
-    fn close(&mut self, depth: usize) {
-        for level in (0..depth).rev() {
+    /// Closes the loops opened from `base` down to `depth`.
+    fn close(&mut self, base: usize, depth: usize) {
+        for level in (base..depth).rev() {
             self.line(level, "}");
         }
     }
@@ -105,9 +129,9 @@ impl Emitter {
             self.line(1, &assignment);
             self.line(0, "}");
         } else {
-            let depth = self.open(&looped(shape));
+            let depth = self.open(0, &looped(shape));
             self.line(depth, &assignment);
-            self.close(depth);
+            self.close(0, depth);
         }
         output
     }
@@ -154,7 +178,7 @@ impl Emitter {
             0,
             &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
         );
-        let depth = self.open(&batch);
+        let depth = self.open(0, &batch);
         self.line(depth, "topos::reference::multiply_into(");
         self.line(depth + 1, "&topos::GemmTask::new(");
         self.line(depth + 2, &operand(left));
@@ -163,7 +187,7 @@ impl Emitter {
         self.line(depth + 1, "),");
         self.line(depth + 1, &product);
         self.line(depth, ");");
-        self.close(depth);
+        self.close(0, depth);
         output
     }
 
@@ -225,7 +249,7 @@ impl Emitter {
             .into_iter()
             .filter(|&(position, _)| position != axis)
             .collect();
-        let depth = self.open(&kept);
+        let depth = self.open(0, &kept);
         let extent = source.axes()[axis];
         let seed = operand.receiver(Walk::Seed(axis));
         if extent == 1 {
@@ -241,7 +265,7 @@ impl Emitter {
             depth,
             &format!("{} = E::demote(total);", target.element(Walk::Nested)),
         );
-        self.close(depth);
+        self.close(0, depth);
         output
     }
 
@@ -275,7 +299,7 @@ impl Emitter {
             .into_iter()
             .filter(|&(position, _)| position != axis)
             .collect();
-        let depth = self.open(&kept);
+        let depth = self.open(0, &kept);
         let extent = source.axes()[axis];
         let first = operand.element(Walk::Seed(axis));
         let element = operand.element(Walk::Nested);
@@ -324,7 +348,7 @@ impl Emitter {
                 ),
             );
         }
-        self.close(depth);
+        self.close(0, depth);
         output
     }
 
@@ -351,7 +375,7 @@ impl Emitter {
             0,
             &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
         );
-        let depth = self.open(&looped(source));
+        let depth = self.open(0, &looped(source));
         self.line(
             depth,
             &format!(
@@ -360,7 +384,248 @@ impl Emitter {
                 operand.render(Walk::Nested)
             ),
         );
-        self.close(depth);
+        self.close(0, depth);
+        output
+    }
+
+    /// Returns the selection at plan index `index` for a lookup that
+    /// indexes `target` with the selected row, writing the
+    /// selection's pending binding first if this lookup will read a
+    /// row through it.
+    fn selected(&mut self, index: usize, target: &View) -> Selection {
+        let selection = self.selections[index]
+            .as_mut()
+            .expect("a lookup's selection was lowered as one");
+        let pending = if selection.fed || target.advances(0) {
+            selection.binding.take()
+        } else {
+            None
+        };
+        let selection = selection.clone();
+        if let Some(binding) = pending {
+            self.line(0, &binding);
+            self.reads_indices = true;
+        }
+        selection
+    }
+
+    /// Opens the loop over the rows a lookup selects, at `base`
+    /// depth, and binds the selected row as the local `row` when the
+    /// `target` the lookup indexes with it moves along its first
+    /// axis; returns the depth of the body. `indexed` says whether
+    /// the body reads the loop's own index, which decides whether the
+    /// loop names it.
+    ///
+    /// A fed selection is whatever the caller passed, so each of its
+    /// rows is checked against the vocabulary first: a lookup reads
+    /// its table through a layout, and an index past the vocabulary
+    /// could land inside the buffer on another row.
+    fn select(
+        &mut self,
+        base: usize,
+        selection: &Selection,
+        target: &View,
+        indexed: bool,
+    ) -> usize {
+        let count = selection.rows.layout().shape().axes()[0];
+        let binds = selection.fed || target.advances(0);
+        let depth = if count > 1 {
+            let index = if binds || indexed { "index_0" } else { "_" };
+            self.line(base, &format!("for {index} in 0..{count} {{"));
+            base + 1
+        } else {
+            base
+        };
+        if binds {
+            self.line(
+                depth,
+                &format!("let row = {};", selection.rows.element(Walk::Nested)),
+            );
+        }
+        if selection.fed {
+            let vocabulary = target.layout().shape().axes()[0];
+            self.line(
+                depth,
+                &format!(
+                    "assert!(row < {vocabulary}, \"a selection index is outside the vocabulary\");"
+                ),
+            );
+        }
+        depth
+    }
+
+    /// Writes the rows of the view `table` that `selection` names
+    /// into an array named for node `index`: row `i` of the output is
+    /// the table's row `selection[i]`.
+    fn gather(&mut self, index: usize, table: &View, selection: usize, shape: &Shape) -> View {
+        let selection = &self.selected(selection, table);
+        let name = format!("value_{index}");
+        let output = View::owned(name.clone(), shape.clone());
+        let trailing: Vec<(usize, usize)> = looped(shape)
+            .into_iter()
+            .filter(|&(axis, _)| axis != 0)
+            .collect();
+        self.line(
+            0,
+            &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
+        );
+        let rows = self.select(0, selection, table, true);
+        let depth = self.open(rows, &trailing);
+        self.line(
+            depth,
+            &format!(
+                "{} = {};",
+                output.element(Walk::Nested),
+                table.element(Walk::Through(0, "row"))
+            ),
+        );
+        self.close(0, depth);
+        output
+    }
+
+    /// Writes the rows of `operand`, shaped `source`, scatter-added by
+    /// `selection` into an array named for node `index`: row
+    /// `selection[i]` of the output accumulates row `i` of the
+    /// operand.
+    ///
+    /// Every output element owns one accumulator that starts from
+    /// zero in the accumulator type and takes its rows in selection
+    /// order, demoted once at the end, as the interpreter scatters.
+    /// Each operand element is read once, so a deferred operand is
+    /// computed in passing.
+    fn scatter(
+        &mut self,
+        index: usize,
+        operand: &Expression,
+        source: &Shape,
+        selection: usize,
+        shape: &Shape,
+    ) -> View {
+        let name = format!("value_{index}");
+        let totals = View::owned("totals".to_string(), shape.clone());
+        let selection = &self.selected(selection, &totals);
+        let trailing: Vec<(usize, usize)> = looped(source)
+            .into_iter()
+            .filter(|&(axis, _)| axis != 0)
+            .collect();
+        self.line(0, &format!("let {name} = {{"));
+        self.line(
+            1,
+            &format!(
+                "let mut totals: [E::Accumulator; {}] = \
+                 std::array::from_fn(|_| E::zero().promote());",
+                shape.volume()
+            ),
+        );
+        let rows = self.select(1, selection, &totals, operand.advances(0));
+        let depth = self.open(rows, &trailing);
+        self.line(
+            depth,
+            &format!(
+                "let slot = &mut totals[{}];",
+                totals.position(Walk::Through(0, "row"))
+            ),
+        );
+        self.line(
+            depth,
+            &format!(
+                "*slot = slot.clone() + {}.promote();",
+                operand.receiver(Walk::Nested)
+            ),
+        );
+        self.close(1, depth);
+        self.line(1, "totals.map(E::demote)");
+        self.line(0, "};");
+        View::owned(name, shape.clone())
+    }
+
+    /// Writes the windows of `operand`, shaped `source` with a
+    /// `(count, size)` pair at `axis`, folded back onto an axis of the
+    /// output into an array named for node `index`: the adjoint of
+    /// sliding windows.
+    ///
+    /// The statements are the interpreter's fold, position by
+    /// position: each output position sums, in window-element order
+    /// from zero in the accumulator type, the window elements that
+    /// were read from it. Window `w` read the position as its element
+    /// `k` exactly when `w * step + k * dilation` is the position, so
+    /// the loop over `k` derives the one window that can match and
+    /// skips the rest.
+    fn fold(
+        &mut self,
+        index: usize,
+        operand: &Expression,
+        source: &Shape,
+        window: (usize, usize, usize),
+        shape: &Shape,
+    ) -> View {
+        let (axis, step, dilation) = window;
+        let (count, size) = (source.axes()[axis], source.axes()[axis + 1]);
+        let name = format!("value_{index}");
+        let output = View::owned(name.clone(), shape.clone());
+        // The output as the loops below address it: through the
+        // operand's axes, with the size axis moving nothing.
+        let widened = Shape::new(
+            shape.axes()[..=axis]
+                .iter()
+                .copied()
+                .chain([size])
+                .chain(shape.axes()[axis + 1..].iter().copied()),
+        );
+        let target = output.relaid(output.layout().broadcast_along(axis + 1, &widened));
+        let (position, element) = (format!("index_{axis}"), format!("index_{}", axis + 1));
+        let (outer, inner): (Vec<_>, Vec<_>) = looped(source)
+            .into_iter()
+            .filter(|&(position, _)| position != axis && position != axis + 1)
+            .partition(|&(position, _)| position < axis);
+
+        self.line(
+            0,
+            &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
+        );
+        let folded = self.open(0, &outer);
+        self.line(
+            folded,
+            &format!("for {position} in 0..{} {{", shape.axes()[axis]),
+        );
+        let depth = self.open(folded + 1, &inner);
+        self.line(depth, "let mut total = E::zero().promote();");
+        self.line(depth, &format!("for {element} in 0..{size} {{"));
+        let reach = match dilation {
+            1 => element.clone(),
+            _ => format!("{element} * {dilation}"),
+        };
+        self.line(depth + 1, &format!("let reach = {reach};"));
+        self.line(depth + 1, &format!("if reach > {position} {{"));
+        self.line(depth + 2, "break;");
+        self.line(depth + 1, "}");
+        self.line(depth + 1, &format!("let rest = {position} - reach;"));
+        if step > 1 {
+            self.line(depth + 1, &format!("if rest % {step} != 0 {{"));
+            self.line(depth + 2, "continue;");
+            self.line(depth + 1, "}");
+            self.line(depth + 1, &format!("let window = rest / {step};"));
+        } else {
+            self.line(depth + 1, "let window = rest;");
+        }
+        self.line(depth + 1, &format!("if window >= {count} {{"));
+        self.line(depth + 2, "continue;");
+        self.line(depth + 1, "}");
+        self.line(
+            depth + 1,
+            &format!(
+                "total = total + {}.promote();",
+                operand.receiver(Walk::Through(axis, "window"))
+            ),
+        );
+        self.line(depth, "}");
+        self.line(
+            depth,
+            &format!("{} = E::demote(total);", target.element(Walk::Nested)),
+        );
+        self.close(folded + 1, depth);
+        self.line(folded, "}");
+        self.close(0, folded);
         output
     }
 }
@@ -395,13 +660,19 @@ fn elementwise(opcode: &Opcode) -> bool {
 }
 
 /// Returns whether `opcode` can compute a deferred operand in
-/// passing: an elementwise operation embeds it in its own loop, a sum
-/// folds it term by term, and a pad stores it element by element.
+/// passing, because it reads each of the operand's elements at most
+/// once: an elementwise operation embeds it in its own loop, a sum
+/// folds it term by term, a pad stores it element by element, and a
+/// scatter or a fold adds each element into one accumulator.
 fn fuses(opcode: &Opcode) -> bool {
     elementwise(opcode)
         || matches!(
             opcode,
-            Opcode::Sum | Opcode::SumAlong { .. } | Opcode::Pad { .. }
+            Opcode::Sum
+                | Opcode::SumAlong { .. }
+                | Opcode::Pad { .. }
+                | Opcode::Scatter
+                | Opcode::Fold { .. }
         )
 }
 
@@ -422,7 +693,8 @@ impl<E: Element> Plan<E> {
     ///
     /// The function takes the plan's packed [`Sources`](crate::Sources)
     /// and one fixed-size array per scheduled input, in schedule
-    /// order, and returns the declared results
+    /// order — of elements, or of row indices for an input that
+    /// lookups read as a selection — and returns the declared results
     /// ([`Plan::results`]: the entry's roots, then its observes) as
     /// fixed-size arrays in row-major order — one array, or a tuple
     /// when the entry declared several. It is generic over the
@@ -451,7 +723,13 @@ impl<E: Element> Plan<E> {
     /// - A sum folds its terms in the interpreter's order, with one
     ///   accumulator per output element, and computes elementwise
     ///   operands in passing. The fused log-sum-exp and log-softmax
-    ///   are the interpreter's formula, spelled per lane.
+    ///   are the interpreter's formula, spelled per lane, and a fold
+    ///   of sliding windows is the interpreter's, position by
+    ///   position.
+    /// - A lookup reads its selection as row indices and never as a
+    ///   one-hot matrix: a gather copies the selected rows, and a
+    ///   scatter adds rows into one accumulator per output element in
+    ///   selection order.
     ///
     /// Nothing reorders a sum, so the function computes the bits of
     /// [`Network::forward`](crate::Network::forward) — under either
@@ -474,12 +752,11 @@ impl<E: Element> Plan<E> {
     /// and is the limit on larger ones.
     ///
     /// # Errors
-    /// [`EmitError::Unsupported`] names the first scheduled operation
-    /// this emission does not lower yet. Everything a dense,
-    /// convolutional, or attention network evaluates lowers, and so
-    /// does a dense network's loss with its recorded gradient. Three
-    /// operations do not: `Fold`, which is the adjoint of sliding
-    /// windows, and the lookups `Gather` and `Scatter`.
+    /// Every operation lowers, and two shapes of lookup do not:
+    /// [`EmitError::SelectionSource`] when a `Gather` or `Scatter`
+    /// takes its selection from a node that is neither a scheduled
+    /// input nor a leaf, and [`EmitError::SelectionElements`] when an
+    /// input is read both as a selection and for its elements.
     ///
     /// # Panics
     /// Panics if `name` is not an ASCII Rust identifier.
@@ -511,13 +788,17 @@ impl<E: Element> Plan<E> {
 
         let mut emitter = Emitter {
             values: vec![None; self.len()],
+            selections: vec![None; self.len()],
+            reads_indices: false,
             deferrable,
             arguments: Vec::new(),
             argument_notes: Vec::new(),
             body: String::new(),
             after_statement: false,
         };
+        let readings = self.readings();
         let mut spans = self.source_spans().into_iter();
+        let mut selection_spans = self.selection_spans().into_iter();
         let mut reads_sources = false;
 
         for node in self.nodes() {
@@ -536,12 +817,31 @@ impl<E: Element> Plan<E> {
                     Box::new(emitter.operand(&node, 1).clone()),
                 )
             };
-            let unsupported = || EmitError::Unsupported {
-                node: index,
-                operation: node.name(),
-            };
-
             let expression = match node.opcode() {
+                // An input that lookups read is an argument of row
+                // indices, one per row of the selection, and never the
+                // one-hot matrix. Reading the same input for its
+                // elements as well would take a second argument that
+                // the caller has to keep in step with the first.
+                Opcode::Input if readings.indices(index) => {
+                    if readings.elements(index) {
+                        return Err(EmitError::SelectionElements { node: index });
+                    }
+                    let argument = format!("input_{index}");
+                    let count = shape.axes()[0];
+                    emitter
+                        .arguments
+                        .push(format!("{argument}: &[usize; {count}]"));
+                    emitter.argument_notes.push(format!(
+                        "`{argument}`: node {index}, the row indices of a selection shaped `{shape}`."
+                    ));
+                    emitter.selections[index] = Some(Selection {
+                        rows: View::borrowed(argument, Layout::contiguous(Shape::new([count]))),
+                        fed: true,
+                        binding: None,
+                    });
+                    continue;
+                }
                 Opcode::Input => {
                     let argument = format!("input_{index}");
                     emitter
@@ -553,6 +853,33 @@ impl<E: Element> Plan<E> {
                     Expression::Read(View::borrowed(argument, Layout::contiguous(shape.clone())))
                 }
                 Opcode::Parameter | Opcode::Leaf => {
+                    // A leaf that lookups read contributes its row
+                    // indices to the index block, and elements only
+                    // if something else computes with it. The first
+                    // lookup to read a row through it binds its span.
+                    if *node.opcode() == Opcode::Leaf && readings.indices(index) {
+                        let span = selection_spans
+                            .next()
+                            .expect("every selection leaf has a span");
+                        debug_assert_eq!(span.node, index);
+                        let selection = format!("selection_{index}");
+                        let binding = format!(
+                            "let {selection} = &indices[{}..{}];",
+                            span.start,
+                            span.start + span.len
+                        );
+                        emitter.selections[index] = Some(Selection {
+                            rows: View::borrowed(
+                                selection,
+                                Layout::contiguous(Shape::new([span.len])),
+                            ),
+                            fed: false,
+                            binding: Some(binding),
+                        });
+                        if !readings.elements(index) {
+                            continue;
+                        }
+                    }
                     let span = spans.next().expect("every bound source has a span");
                     debug_assert_eq!(span.node, index);
                     let kind = if *node.opcode() == Opcode::Parameter {
@@ -671,7 +998,44 @@ impl<E: Element> Plan<E> {
                         emitter.log_sum_exp(index, &operand, &source, *axis, shape, normalized),
                     )
                 }
-                Opcode::Fold { .. } | Opcode::Gather | Opcode::Scatter => return Err(unsupported()),
+                Opcode::Fold {
+                    axis,
+                    step,
+                    dilation,
+                    ..
+                } => {
+                    let operand_index = node.operands()[0].id.index();
+                    let source = self.shapes()[operand_index].clone();
+                    let operand = emitter.operand(&node, 0).clone();
+                    let window = (*axis, *step, *dilation);
+                    Expression::Read(emitter.fold(index, &operand, &source, window, shape))
+                }
+                // A lookup reads its selection as row indices, which
+                // only a scheduled input or leaf can supply.
+                Opcode::Gather => {
+                    let table = emitter.operand_view(&node, 0).clone();
+                    let selection = node.operands()[1].id.index();
+                    if emitter.selections[selection].is_none() {
+                        return Err(EmitError::SelectionSource {
+                            node: index,
+                            selection,
+                        });
+                    }
+                    Expression::Read(emitter.gather(index, &table, selection, shape))
+                }
+                Opcode::Scatter => {
+                    let operand_index = node.operands()[0].id.index();
+                    let source = self.shapes()[operand_index].clone();
+                    let operand = emitter.operand(&node, 0).clone();
+                    let selection = node.operands()[1].id.index();
+                    if emitter.selections[selection].is_none() {
+                        return Err(EmitError::SelectionSource {
+                            node: index,
+                            selection,
+                        });
+                    }
+                    Expression::Read(emitter.scatter(index, &operand, &source, selection, shape))
+                }
             };
 
             let settled = if expression.as_view().is_none() && !emitter.deferrable[index] {
@@ -765,6 +1129,15 @@ impl<E: Element> Plan<E> {
             &bits[8..12],
             &bits[12..16]
         );
+        if emitter.reads_indices {
+            put(&format!(
+                "    let indices = sources.indices(topos::Fingerprint::new(0x{}_{}_{}_{}));",
+                &bits[0..4],
+                &bits[4..8],
+                &bits[8..12],
+                &bits[12..16]
+            ));
+        }
         if reads_sources {
             put(&format!("    let sources = {stamp}"));
         } else {

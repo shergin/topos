@@ -17,7 +17,64 @@ fn loops(text: &str) -> usize {
 fn emitted<E: Element>(plan: &Plan<E>) -> String {
     let text = plan.emit_rust("forward").expect("the plan emits");
     assert_every_mutable_binding_is_written(&text);
+    assert_every_loop_index_is_read(&text);
+    assert_every_binding_is_read(&text);
     text
+}
+
+/// Asserts that every immutable named `let` binding of `text`, at any
+/// depth, is named again in a later code line.
+fn assert_every_binding_is_read(text: &str) {
+    let lines: Vec<&str> = text.lines().collect();
+    for (number, line) in lines.iter().enumerate() {
+        let Some(rest) = line.trim_start().strip_prefix("let ") else {
+            continue;
+        };
+        if rest.starts_with("mut ") || rest.starts_with("_ ") {
+            continue;
+        }
+        let name: String = rest
+            .chars()
+            .take_while(|&character| character.is_ascii_alphanumeric() || character == '_')
+            .collect();
+        let read = lines[number + 1..]
+            .iter()
+            .filter(|later| !later.trim_start().starts_with("//"))
+            .any(|later| names(later, &name));
+        assert!(read, "`let {name}` is never read in:\n{text}");
+    }
+}
+
+/// Returns whether `line` names `name` as a whole identifier.
+fn names(line: &str, name: &str) -> bool {
+    line.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .any(|word| word == name)
+}
+
+/// Asserts that every named loop index of `text` is read inside its
+/// loop: the lines after the header, up to the brace that closes it at
+/// the header's indentation.
+fn assert_every_loop_index_is_read(text: &str) {
+    let lines: Vec<&str> = text.lines().collect();
+    for (number, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        let Some(rest) = trimmed.strip_prefix("for ") else {
+            continue;
+        };
+        let name = rest.split(' ').next().expect("a loop names its index");
+        if name == "_" {
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        let closing = format!("{:indent$}}}", "");
+        let body = lines[number + 1..]
+            .iter()
+            .take_while(|later| **later != closing);
+        let read = body
+            .filter(|later| !later.trim_start().starts_with("//"))
+            .any(|later| names(later, name));
+        assert!(read, "the loop index `{name}` is never read in:\n{text}");
+    }
 }
 
 /// Asserts that every `let mut` binding of `text` is written again
@@ -348,64 +405,100 @@ fn a_narrowed_prefix_returned_as_a_result_is_copied() {
     assert!(text.ends_with("    value_2\n}\n"));
 }
 
-/// Returns the error emitting the plan of `root` reports.
-fn unsupported(network: &Network<f64>, root: Symbol) -> EmitError {
+/// Returns the error emitting the plan of `roots` reports.
+fn refused<const COUNT: usize>(network: &Network<f64>, roots: [Symbol; COUNT]) -> EmitError {
     network
-        .entry([root])
+        .entry(roots)
         .lower()
         .emit_rust("forward")
         .expect_err("the plan does not lower")
 }
 
 #[test]
-fn a_scheduled_fold_is_unsupported() {
+fn a_gather_through_a_computed_selection_is_refused() {
     let tape: Tape<f64> = Tape::new();
-    let x = tape.input(Tensor::new([2, 5], [0.0; 10]));
-    let root = x.unfold(1, 3, 1, 1).fold(1, 3, 1, 1, 5).symbol();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
+    let ones = tape.leaf(Tensor::filled([2, 4], 1.0));
+    // Node 3 is the selection times one: a dense matrix of the
+    // selection's shape, which no index block can carry.
+    let root = table.gather(selection * ones).symbol();
     let network = tape.into_network();
-    let error = unsupported(&network, root);
+    let error = refused(&network, [root]);
     assert_eq!(
         error,
-        EmitError::Unsupported {
-            node: 2,
-            operation: "Fold",
+        EmitError::SelectionSource {
+            node: 4,
+            selection: 3,
         }
     );
     assert_eq!(
         error.to_string(),
-        "node 2 records Fold, which this emission does not lower yet"
+        "node 4 looks rows up through node 3, which is neither an input nor a leaf; \
+         Rust emission reads a selection's row indices from one of those"
     );
 }
 
 #[test]
-fn a_scheduled_gather_is_unsupported() {
-    let tape: Tape<f64> = Tape::new();
-    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
-    let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
-    let root = table.gather(selection).symbol();
-    let network = tape.into_network();
-    assert_eq!(
-        unsupported(&network, root),
-        EmitError::Unsupported {
-            node: 2,
-            operation: "Gather",
-        }
-    );
-}
-
-#[test]
-fn a_scheduled_scatter_is_unsupported() {
+fn a_scatter_through_a_computed_selection_is_refused() {
     let tape: Tape<f64> = Tape::new();
     let rows = tape.input(Tensor::new([2, 3], [0.0; 6]));
     let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
-    let root = rows.scatter(selection).symbol();
+    let root = rows.scatter(selection.reshape([2, 4])).symbol();
     let network = tape.into_network();
     assert_eq!(
-        unsupported(&network, root),
-        EmitError::Unsupported {
-            node: 2,
-            operation: "Scatter",
+        refused(&network, [root]),
+        EmitError::SelectionSource {
+            node: 3,
+            selection: 2,
         }
+    );
+}
+
+#[test]
+fn a_lookup_through_a_parameter_selection_is_refused() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.parameter(Tensor::selection([1, 3], 4, 1.0));
+    let root = table.gather(selection).symbol();
+    let network = tape.into_network();
+    assert_eq!(
+        refused(&network, [root]),
+        EmitError::SelectionSource {
+            node: 2,
+            selection: 1,
+        }
+    );
+}
+
+#[test]
+fn an_input_read_as_a_selection_and_for_its_elements_is_refused() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
+    let gathered = table.gather(selection).symbol();
+    let doubled = (selection + selection).symbol();
+    let network = tape.into_network();
+    let error = refused(&network, [gathered, doubled]);
+    assert_eq!(error, EmitError::SelectionElements { node: 1 });
+    assert_eq!(
+        error.to_string(),
+        "node 1 is an input read both as a selection and for its elements; \
+         Rust emission takes a selection input as row indices alone"
+    );
+}
+
+#[test]
+fn an_input_selection_that_is_also_a_result_is_refused() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
+    let gathered = table.gather(selection).symbol();
+    let selection = selection.symbol();
+    let network = tape.into_network();
+    assert_eq!(
+        refused(&network, [gathered, selection]),
+        EmitError::SelectionElements { node: 1 }
     );
 }
 
@@ -781,4 +874,563 @@ fn the_mutability_check_rejects_a_needless_mut() {
     });
     assert!(result.is_err());
     assert_every_mutable_binding_is_written("let mut total = a;\ntotal = total + b;\n");
+}
+
+#[test]
+fn a_selection_input_is_an_argument_of_row_indices() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
+    let root = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert!(text.contains("    input_1: &[usize; 2],\n"));
+    assert!(
+        text.contains("/// - `input_1`: node 1, the row indices of a selection shaped `[2, 4]`.\n")
+    );
+    assert!(!text.contains("sources.indices("));
+    assert!(!text.contains("selection_1"));
+}
+
+#[test]
+fn a_selection_leaf_reads_the_index_block() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.leaf(Tensor::selection([2, 0], 4, 1.0));
+    let root = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let plan = network.entry([root]).lower();
+    let text = emitted(&plan);
+    assert!(text.contains("    let selection_1 = &indices[0..2];\n"));
+    assert!(!text.contains("leaf_1"));
+    let indices = text
+        .find("    let indices = sources.indices(topos::Fingerprint::new(0x")
+        .expect("the text reads the index block");
+    let sources = text
+        .find("    let sources = sources.of(topos::Fingerprint::new(0x")
+        .expect("the text reads the element block");
+    assert!(indices < sources);
+    let stamp = &text[indices..];
+    assert_eq!(stamped_bits(stamp), plan.fingerprint().bits());
+    assert_eq!(lines_containing(&text, "sources.indices("), 1);
+}
+
+#[test]
+fn a_selection_leaf_without_element_sources_discards_the_element_block() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.input(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.leaf(Tensor::selection([2, 0], 4, 1.0));
+    let root = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert!(text.contains("    let indices = sources.indices(topos::Fingerprint::new(0x"));
+    assert!(text.contains("    let _ = sources.of(topos::Fingerprint::new(0x"));
+    assert!(!text.contains("let sources ="));
+}
+
+#[test]
+fn a_leaf_read_both_ways_gets_both_bindings() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.leaf(Tensor::selection([2, 0], 4, 1.0));
+    let gathered = table.gather(selection).symbol();
+    let doubled = (selection + selection).symbol();
+    let network = tape.into_network();
+    let text = emitted(&network.entry([gathered, doubled]).lower());
+    // The element binding sits under the leaf, the index binding under
+    // the lookup that first reads a row through it.
+    let leaf = text.find("    //    1  Leaf").expect("the leaf is listed");
+    let gather = text
+        .find("    //    2  Gather")
+        .expect("the gather is listed");
+    let elements = text
+        .find("    let leaf_1 = &sources[12..20];\n")
+        .expect("the leaf's elements are bound");
+    let indices = text
+        .find("    let selection_1 = &indices[0..2];\n")
+        .expect("the leaf's indices are bound");
+    assert!(leaf < elements && elements < gather && gather < indices);
+    assert!(text.contains("value_3[index] = leaf_1[index] + leaf_1[index];"));
+    assert!(text.contains("let row = selection_1[index_0];"));
+}
+
+/// Returns the byte offset of the comment line listing node `index`.
+fn listing(text: &str, index: usize) -> usize {
+    text.find(&format!("    // {index:4}  "))
+        .expect("the node is listed")
+}
+
+#[test]
+fn a_selection_leaf_is_bound_once_before_its_first_lookup() {
+    let tape: Tape<f64> = Tape::new();
+    let rows = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let selection = tape.leaf(Tensor::selection([2, 0], 4, 1.0));
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let scattered = rows.scatter(selection).symbol();
+    let gathered = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted(&network.entry([scattered, gathered]).lower());
+    assert_eq!(lines_containing(&text, "let selection_1 = "), 1);
+    // At function scope, under the scatter's listing and before its
+    // block, so that the later gather sees it too.
+    assert!(text.contains(
+        "    //    3  Scatter        0, 1               [4, 3]\n    \
+         let selection_1 = &indices[0..2];\n    \
+         let value_3 = {\n"
+    ));
+    assert!(listing(&text, 1) < listing(&text, 3));
+    assert!(text.contains("        let row = selection_1[index_0];\n            for index_1"));
+    assert_eq!(
+        lines_containing(&text, "let row = selection_1[index_0];"),
+        2
+    );
+}
+
+#[test]
+fn a_selection_leaf_no_lookup_reads_a_row_through_is_never_bound() {
+    let tape: Tape<f64> = Tape::new();
+    let line = tape.parameter(Tensor::new([3], [0.0; 3]));
+    let reference = tape.input(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.leaf(Tensor::selection([2, 0], 4, 1.0));
+    let root = line
+        .broadcast_along_like(0, reference)
+        .gather(selection)
+        .symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert!(!text.contains("selection_2"));
+    assert!(!text.contains("let indices"));
+    assert!(!text.contains("indices["));
+    assert!(!text.contains("sources.indices("));
+}
+
+#[test]
+fn a_selection_leaf_is_bound_before_the_first_lookup_that_reads_a_row() {
+    let tape: Tape<f64> = Tape::new();
+    let line = tape.parameter(Tensor::new([3], [0.0; 3]));
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.leaf(Tensor::selection([2, 0], 4, 1.0));
+    let repeated = line
+        .broadcast_along_like(0, table)
+        .gather(selection)
+        .symbol();
+    let looked_up = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted(&network.entry([repeated, looked_up]).lower());
+    // Node 3 broadcasts, node 4 gathers through it without a row, and
+    // node 5 gathers through the table with one.
+    let binding = text
+        .find("    let selection_2 = &indices[0..2];\n")
+        .expect("the selection is bound");
+    assert_eq!(lines_containing(&text, "let selection_2 = "), 1);
+    assert!(listing(&text, 4) < binding);
+    assert!(listing(&text, 5) < binding);
+    assert!(text.contains("    let indices = sources.indices(topos::Fingerprint::new(0x"));
+}
+
+#[test]
+fn a_fed_selection_needs_no_binding() {
+    let tape: Tape<f64> = Tape::new();
+    let line = tape.parameter(Tensor::new([3], [0.0; 3]));
+    let reference = tape.input(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.input(Tensor::selection([2, 0], 4, 1.0));
+    let root = line
+        .broadcast_along_like(0, reference)
+        .gather(selection)
+        .symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert!(text.contains("    input_2: &[usize; 2],\n"));
+    assert!(text.contains("        let row = input_2[index_0];\n"));
+    assert!(text.contains("assert!(row < 4, \"a selection index is outside the vocabulary\");"));
+    assert!(!text.contains("let indices"));
+}
+
+#[test]
+fn the_binding_check_rejects_an_unread_binding() {
+    let unread = "    let selection_1 = &indices[0..2];\n    let x = 1;\n    x\n";
+    assert!(std::panic::catch_unwind(|| assert_every_binding_is_read(unread)).is_err());
+    assert_every_binding_is_read("    let _ = a;\n    let mut b = 1;\n    let c = 2;\n    c\n");
+}
+
+#[test]
+fn a_gather_of_several_rows_loops_over_the_selection() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
+    let root = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert!(text.contains(
+        "    let mut value_2 = [E::zero(); 6];\n    \
+         for index_0 in 0..2 {\n        \
+         let row = input_1[index_0];\n        \
+         assert!(row < 4, \"a selection index is outside the vocabulary\");\n        \
+         for index_1 in 0..3 {\n            \
+         value_2[index_0 * 3 + index_1] = parameter_0[row * 3 + index_1];\n        \
+         }\n    \
+         }\n"
+    ));
+}
+
+#[test]
+fn a_gather_of_one_row_opens_no_row_loop() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.leaf(Tensor::selection([2], 4, 1.0));
+    let root = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert!(text.contains(
+        "    let row = selection_1[0];\n    \
+         for index_1 in 0..3 {\n        \
+         value_2[index_1] = parameter_0[row * 3 + index_1];\n"
+    ));
+    assert!(!text.contains("index_0"));
+    assert!(!text.contains("assert!"));
+}
+
+#[test]
+fn a_gather_from_a_rank_three_table_loops_over_both_trailing_axes() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 2, 3], [0.0; 24]));
+    let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
+    let root = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert_eq!(loops(&text), 3);
+    assert!(text.contains(
+        "value_2[index_0 * 6 + index_1 * 3 + index_2] = parameter_0[row * 6 + index_1 * 3 + index_2];"
+    ));
+}
+
+#[test]
+fn a_gather_from_a_narrowed_table_spells_its_offset() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
+    let root = table.narrow(1, 1, 2).gather(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert!(text.contains("value_3[index_0 * 2 + index_1] = parameter_0[1 + row * 3 + index_1];"));
+}
+
+#[test]
+fn a_gather_from_a_transposed_table_spells_its_strides() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([3, 4], [0.0; 12]));
+    let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
+    let root = table.transpose().gather(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert!(text.contains("value_3[index_0 * 3 + index_1] = parameter_0[row + index_1 * 4];"));
+}
+
+#[test]
+fn a_scatter_accumulates_a_deferred_operand_into_one_block() {
+    let tape: Tape<f64> = Tape::new();
+    let rows = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
+    let root = (rows * rows).scatter(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert!(text.contains(
+        "    let value_3 = {\n        \
+         let mut totals: [E::Accumulator; 12] = std::array::from_fn(|_| E::zero().promote());\n        \
+         for index_0 in 0..2 {\n            \
+         let row = input_1[index_0];\n            \
+         assert!(row < 4, \"a selection index is outside the vocabulary\");\n            \
+         for index_1 in 0..3 {\n                \
+         let slot = &mut totals[row * 3 + index_1];\n                \
+         *slot = slot.clone() + (input_0[index_0 * 3 + index_1] * input_0[index_0 * 3 + index_1]).promote();\n            \
+         }\n        \
+         }\n        \
+         totals.map(E::demote)\n    \
+         };\n"
+    ));
+    assert!(!text.contains("value_2"));
+    assert!(text.ends_with("    value_3\n}\n"));
+}
+
+#[test]
+fn a_scatter_of_one_row_opens_no_row_loop() {
+    let tape: Tape<f64> = Tape::new();
+    let rows = tape.input(Tensor::new([1, 3], [0.0; 3]));
+    let selection = tape.leaf(Tensor::selection([2], 4, 1.0));
+    let root = rows.scatter(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert!(text.contains("        let row = selection_1[0];\n"));
+    assert!(text.contains("            let slot = &mut totals[row * 3 + index_1];\n"));
+    assert!(text.contains("            *slot = slot.clone() + input_0[index_1].promote();\n"));
+    assert!(!text.contains("index_0"));
+}
+
+/// Returns the text of `x.unfold(..).tanh().fold(..)` over an input
+/// shaped `axes`, windowed along `axis` by `size`, `step`, and
+/// `dilation`.
+fn folded<const RANK: usize>(
+    axes: [usize; RANK],
+    axis: usize,
+    size: usize,
+    step: usize,
+    dilation: usize,
+) -> String {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new(axes, vec![0.0; axes.iter().product()]));
+    let extent = axes[axis];
+    let root = x
+        .unfold(axis, size, step, dilation)
+        .tanh()
+        .fold(axis, size, step, dilation, extent)
+        .symbol();
+    let network = tape.into_network();
+    emitted_root(&network, root)
+}
+
+#[test]
+fn a_fold_with_unit_step_and_dilation_takes_the_rest_as_the_window() {
+    // Three windows of three over five positions: the windows view is
+    // shaped `[3, 3]` with strides `[1, 1]`.
+    let text = folded([5], 0, 3, 1, 1);
+    assert!(text.contains(
+        "    let mut value_3 = [E::zero(); 5];\n    \
+         for index_0 in 0..5 {\n        \
+         let mut total = E::zero().promote();\n        \
+         for index_1 in 0..3 {\n            \
+         let reach = index_1;\n            \
+         if reach > index_0 {\n                \
+         break;\n            \
+         }\n            \
+         let rest = index_0 - reach;\n            \
+         let window = rest;\n            \
+         if window >= 3 {\n                \
+         continue;\n            \
+         }\n            \
+         total = total + input_0[window + index_1].tanh().promote();\n        \
+         }\n        \
+         value_3[index_0] = E::demote(total);\n    \
+         }\n"
+    ));
+    assert!(!text.contains('%'));
+    assert!(!text.contains("value_2"));
+}
+
+#[test]
+fn a_fold_with_a_step_tests_the_remainder() {
+    // Three windows of three, two apart, over seven positions.
+    let text = folded([7], 0, 3, 2, 1);
+    assert!(text.contains(
+        "            let rest = index_0 - reach;\n            \
+         if rest % 2 != 0 {\n                \
+         continue;\n            \
+         }\n            \
+         let window = rest / 2;\n            \
+         if window >= 3 {\n"
+    ));
+    assert!(text.contains("total = total + input_0[window * 2 + index_1].tanh().promote();"));
+}
+
+#[test]
+fn a_fold_with_a_dilation_scales_the_reach() {
+    // One window of three elements, three apart, over seven positions.
+    let text = folded([7], 0, 3, 1, 3);
+    assert!(text.contains("            let reach = index_1 * 3;\n"));
+    assert!(text.contains("            if window >= 1 {\n"));
+    assert!(text.contains("total = total + input_0[index_1 * 3].tanh().promote();"));
+}
+
+#[test]
+fn a_fold_between_outer_and_inner_axes_nests_its_position_loop() {
+    // The windows view of `[2, 7, 3]` (strides `[21, 3, 1]`) along
+    // axis 1 is `[2, 2, 3, 3]` with strides `[21, 6, 6, 1]`.
+    let text = folded([2, 7, 3], 1, 3, 2, 2);
+    assert!(text.contains(
+        "    let mut value_3 = [E::zero(); 42];\n    \
+         for index_0 in 0..2 {\n        \
+         for index_1 in 0..7 {\n            \
+         for index_3 in 0..3 {\n                \
+         let mut total = E::zero().promote();\n                \
+         for index_2 in 0..3 {\n                    \
+         let reach = index_2 * 2;\n"
+    ));
+    assert!(text.contains(
+        "total = total + input_0[index_0 * 21 + window * 6 + index_2 * 6 + index_3].tanh().promote();"
+    ));
+    assert!(text.contains(
+        "                value_3[index_0 * 21 + index_1 * 3 + index_3] = E::demote(total);\n"
+    ));
+}
+
+#[test]
+fn a_fold_onto_an_extent_of_one_still_writes_its_position_loop() {
+    let text = folded([2, 1], 1, 1, 1, 1);
+    assert!(text.contains("        for index_1 in 0..1 {\n"));
+    assert!(text.contains("            for index_2 in 0..1 {\n"));
+    assert!(text.contains("            value_3[index_0] = E::demote(total);\n"));
+}
+
+/// Returns how many code lines of `text` bind `row`, and how many
+/// other code lines name it as a whole identifier.
+fn row_uses(text: &str) -> (usize, usize) {
+    let code = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"));
+    let names_row = |line: &str| {
+        line.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+            .any(|word| word == "row")
+    };
+    let (bindings, reads): (Vec<&str>, Vec<&str>) = code
+        .filter(|line| names_row(line))
+        .partition(|line| line.contains("let row = "));
+    (bindings.len(), reads.len())
+}
+
+#[test]
+fn a_gather_through_a_leaf_selection_binds_the_row_without_a_check() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.leaf(Tensor::selection([2, 0], 4, 1.0));
+    let root = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert!(text.contains(
+        "    for index_0 in 0..2 {\n        \
+         let row = selection_1[index_0];\n        \
+         for index_1 in 0..3 {\n"
+    ));
+    assert!(!text.contains("assert!"));
+}
+
+#[test]
+fn a_gather_through_an_input_selection_checks_the_row() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.input(Tensor::selection([2, 0], 4, 1.0));
+    let root = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert!(text.contains(
+        "        let row = input_1[index_0];\n        \
+         assert!(row < 4, \"a selection index is outside the vocabulary\");\n"
+    ));
+}
+
+#[test]
+fn a_gather_through_a_leaf_from_a_one_row_table_binds_no_row() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([1, 3], [0.0; 3]));
+    let selection = tape.leaf(Tensor::selection([0, 0], 1, 1.0));
+    let root = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert_eq!(row_uses(&text), (0, 0));
+    assert!(!text.contains("assert!"));
+    assert!(text.contains("value_2[index_0 * 3 + index_1] = parameter_0[index_1];"));
+}
+
+#[test]
+fn a_gather_through_a_leaf_from_a_broadcast_table_binds_no_row() {
+    let tape: Tape<f64> = Tape::new();
+    let line = tape.parameter(Tensor::new([3], [0.0; 3]));
+    let reference = tape.input(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.leaf(Tensor::selection([2, 0], 4, 1.0));
+    let root = line
+        .broadcast_along_like(0, reference)
+        .gather(selection)
+        .symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert_eq!(row_uses(&text), (0, 0));
+    assert!(text.contains("= parameter_0[index_1];"));
+}
+
+#[test]
+fn a_gather_through_an_input_into_a_one_row_table_still_checks_the_row() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([1, 3], [0.0; 3]));
+    let selection = tape.input(Tensor::selection([0, 0], 1, 1.0));
+    let root = table.gather(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert_eq!(row_uses(&text), (1, 1));
+    assert!(text.contains("assert!(row < 1, \"a selection index is outside the vocabulary\");"));
+}
+
+#[test]
+fn a_scatter_through_a_leaf_into_one_row_binds_no_row() {
+    let tape: Tape<f64> = Tape::new();
+    let rows = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let selection = tape.leaf(Tensor::selection([0, 0], 1, 1.0));
+    let root = rows.scatter(selection).symbol();
+    let network = tape.into_network();
+    let text = emitted_root(&network, root);
+    assert_eq!(row_uses(&text), (0, 0));
+    assert!(!text.contains("assert!"));
+    assert!(text.contains("let slot = &mut totals[index_1];"));
+    assert!(text.contains("*slot = slot.clone() + input_0[index_0 * 3 + index_1].promote();"));
+}
+
+/// Returns the text of a scatter of `operand` rows shaped `[2, 3]`
+/// into a vocabulary of one, through a `[0, 0]` selection that is a
+/// leaf, or an input when `fed`; the operand is a broadcast line when
+/// `degenerate`, and an input of its own otherwise.
+fn scattered_into_one_row(degenerate: bool, fed: bool) -> String {
+    let tape: Tape<f64> = Tape::new();
+    let line = tape.input(Tensor::new([3], [0.0; 3]));
+    let reference = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let selection = if fed {
+        tape.input(Tensor::selection([0, 0], 1, 1.0))
+    } else {
+        tape.leaf(Tensor::selection([0, 0], 1, 1.0))
+    };
+    let operand = if degenerate {
+        line.broadcast_along_like(0, reference)
+    } else {
+        reference + line.broadcast_along_like(0, reference)
+    };
+    let root = operand.scatter(selection).symbol();
+    let network = tape.into_network();
+    emitted_root(&network, root)
+}
+
+/// Returns whether some code line of `text` names `name`.
+fn code_names(text: &str, name: &str) -> bool {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .any(|line| names(line, name))
+}
+
+#[test]
+fn a_scatter_whose_body_reads_no_row_index_loops_anonymously() {
+    let text = scattered_into_one_row(true, false);
+    assert!(text.contains("        for _ in 0..2 {\n"));
+    assert!(!code_names(&text, "index_0"));
+    assert!(!code_names(&text, "row"));
+}
+
+#[test]
+fn a_scatter_whose_operand_moves_along_the_rows_names_the_row_index() {
+    let text = scattered_into_one_row(false, false);
+    assert!(text.contains("        for index_0 in 0..2 {\n"));
+    assert!(!text.contains("for _ in"));
+    assert!(text.contains("input_1[index_0 * 3 + index_1]"));
+}
+
+#[test]
+fn a_scatter_through_a_fed_selection_names_the_row_index() {
+    let text = scattered_into_one_row(true, true);
+    assert!(text.contains(
+        "        for index_0 in 0..2 {\n            \
+         let row = input_2[index_0];\n"
+    ));
+    assert!(!text.contains("for _ in"));
+}
+
+#[test]
+fn the_loop_index_check_rejects_an_unread_index() {
+    let unread = "    for index_0 in 0..2 {\n        x[index_1] = y;\n    }\n    z[index_0] = w;\n";
+    assert!(std::panic::catch_unwind(|| assert_every_loop_index_is_read(unread)).is_err());
+    assert_every_loop_index_is_read("    for _ in 0..2 {\n    }\n");
+    assert_every_loop_index_is_read("    for index in 0..2 {\n        x[index] = y;\n    }\n");
 }

@@ -14,7 +14,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use topos::{EmitError, Network, Symbol, Tape, Tensor};
+use topos::{EmitError, Network, Symbol, Tape};
 
 use cases::{Case, Literal};
 
@@ -34,6 +34,11 @@ fn catalog<E: Literal>() -> Vec<(&'static str, Case<E>)> {
         ("convolution_strided", cases::convolution_strided()),
         ("batched", cases::batched()),
         ("heads", cases::heads()),
+        ("embedding", cases::embedding()),
+        ("lookups", cases::lookups()),
+        ("folds", cases::folds()),
+        ("degenerate", cases::degenerate()),
+        ("degenerate_lookups", cases::degenerate_lookups()),
     ]
 }
 
@@ -127,7 +132,12 @@ fn emitted_signature_follows_the_entry() {
         let text = case.plan().emit_rust(name).expect("the plan emits");
         let volume = |symbol| case.network.node(symbol).shape().volume();
         for &input in &case.inputs {
-            let argument = format!("input_{}: &[E; {}],", input.index(), volume(input));
+            let argument = if case.selections.contains(&input) {
+                let rows = case.network.node(input).shape().axes()[0];
+                format!("input_{}: &[usize; {rows}],", input.index())
+            } else {
+                format!("input_{}: &[E; {}],", input.index(), volume(input))
+            };
             assert!(text.contains(&argument), "{name}: no argument `{argument}`");
         }
         let arrays: Vec<String> = case
@@ -157,47 +167,64 @@ fn emitted_text_follows_the_function_name() {
     assert_eq!(first.replace("pub fn first<", "pub fn second<"), second);
 }
 
-/// Asserts that the plan over `results` refuses to emit at `node`,
-/// naming the operation `network` records there.
-fn assert_unsupported(network: &Network<f64>, results: &[Symbol], node: Symbol) {
-    let plan = network.entry(results.iter().copied()).lower();
-    let error = plan
-        .emit_rust("unsupported")
-        .expect_err("the plan records an operation Rust emission does not lower");
-    let expected = network.node(node).name();
-    let EmitError::Unsupported {
-        node: index,
-        operation,
-    } = error
-    else {
-        panic!("{expected} is refused as unsupported, not {error:?}");
-    };
-    assert_eq!(index, node.index(), "{expected}: the refused node");
-    assert_eq!(operation, expected);
+/// Returns why the plan over `results` refuses to emit.
+fn refusal(network: &Network<f64>, results: &[Symbol]) -> EmitError {
+    network
+        .entry(results.iter().copied())
+        .lower()
+        .emit_rust("refused")
+        .expect_err("the plan has a shape Rust emission refuses")
 }
 
 #[test]
-fn fold_gather_and_scatter_are_unsupported() {
+fn a_lookup_over_a_computed_selection_is_refused() {
     let tape: Tape<f64> = Tape::new();
-    let signal = tape.input(cases::ramp::<f64>(&[2, 6], 1, 4.0));
-    let folded = signal.unfold(1, 3, 3, 1).fold(1, 3, 3, 1, 6);
-    let folded = folded.symbol();
+    let table = tape.parameter(cases::ramp::<f64>(&[4, 3], 1, 4.0));
+    let selection = tape.leaf(cases::selection::<f64>(&[3, 0, 2], 4));
+    let narrowed = selection.narrow(0, 1, 2);
+    let gathered = table.gather(narrowed);
+    let (narrowed, gathered) = (narrowed.symbol(), gathered.symbol());
     let network = tape.into_network();
-    assert_unsupported(&network, &[folded], folded);
+    assert_eq!(
+        refusal(&network, &[gathered]),
+        EmitError::SelectionSource {
+            node: gathered.index(),
+            selection: narrowed.index(),
+        }
+    );
 
     let tape: Tape<f64> = Tape::new();
-    let table = tape.parameter(cases::ramp::<f64>(&[4, 3], 2, 4.0));
-    let selection = tape.input(Tensor::selection([0, 2], 4, 1.0));
-    let gathered = table.gather(selection).symbol();
+    let rows = tape.input(cases::ramp::<f64>(&[2, 3], 2, 4.0));
+    let selection = tape.leaf(cases::selection::<f64>(&[3, 0, 2], 4));
+    let narrowed = selection.narrow(0, 1, 2);
+    let scattered = rows.scatter(narrowed);
+    let (narrowed, scattered) = (narrowed.symbol(), scattered.symbol());
     let network = tape.into_network();
-    assert_unsupported(&network, &[gathered], gathered);
+    assert_eq!(
+        refusal(&network, &[scattered]),
+        EmitError::SelectionSource {
+            node: scattered.index(),
+            selection: narrowed.index(),
+        }
+    );
+}
 
+#[test]
+fn an_input_read_as_a_selection_and_for_its_elements_is_refused() {
     let tape: Tape<f64> = Tape::new();
-    let rows = tape.input(cases::ramp::<f64>(&[2, 3], 3, 4.0));
-    let selection = tape.input(Tensor::selection([3, 1], 4, 1.0));
-    let scattered = rows.scatter(selection).symbol();
+    let tokens = tape.input(cases::selection::<f64>(&[1, 3], 4));
+    let table = tape.parameter(cases::ramp::<f64>(&[4, 3], 1, 4.0));
+    let gathered = table.gather(tokens);
+    let dense = tokens.matmul(table);
+    let results = [gathered.symbol(), dense.symbol()];
+    let tokens = tokens.symbol();
     let network = tape.into_network();
-    assert_unsupported(&network, &[scattered], scattered);
+    assert_eq!(
+        refusal(&network, &results),
+        EmitError::SelectionElements {
+            node: tokens.index(),
+        }
+    );
 }
 
 #[test]

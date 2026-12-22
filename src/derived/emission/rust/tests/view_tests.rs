@@ -267,3 +267,52 @@ fn a_slice_from_a_nonzero_position_starts_there() {
     let tail = borrowed(contiguous([10]).narrow(0, 7, 3));
     assert_eq!(tail.slice_from(Walk::First), "&a[7..]");
 }
+
+#[test]
+fn a_through_walk_names_the_local_for_its_axis() {
+    // Shaped `[4, 3]` with strides `[3, 1]`.
+    let view = borrowed(contiguous([4, 3]));
+    assert_eq!(
+        view.element(Walk::Through(0, "row")),
+        "a[row * 3 + index_1]"
+    );
+    assert_eq!(
+        view.element(Walk::Through(1, "row")),
+        "a[index_0 * 3 + row]"
+    );
+}
+
+#[test]
+fn a_through_walk_keeps_the_offset_and_the_other_strides() {
+    let view = borrowed(contiguous([4, 3]).narrow(1, 1, 2));
+    assert_eq!(
+        view.element(Walk::Through(0, "row")),
+        "a[1 + row * 3 + index_1]"
+    );
+    let transposed = borrowed(contiguous([3, 4]).permute(&[1, 0]));
+    assert_eq!(
+        transposed.element(Walk::Through(0, "row")),
+        "a[row + index_1 * 4]"
+    );
+}
+
+#[test]
+fn a_through_walk_skips_an_axis_that_does_not_move() {
+    let single = borrowed(contiguous([1, 3]));
+    assert_eq!(single.element(Walk::Through(0, "row")), "a[index_1]");
+    let broadcast = borrowed(contiguous([3]).broadcast_along(0, &Shape::new([4, 3])));
+    assert_eq!(broadcast.element(Walk::Through(0, "row")), "a[index_1]");
+}
+
+#[test]
+fn an_axis_advances_only_when_it_moves_the_buffer() {
+    let view = borrowed(contiguous([4, 3]));
+    assert!(view.advances(0));
+    assert!(view.advances(1));
+    let single = borrowed(contiguous([1, 3]));
+    assert!(!single.advances(0));
+    assert!(single.advances(1));
+    let broadcast = borrowed(contiguous([3]).broadcast_along(0, &Shape::new([4, 3])));
+    assert!(!broadcast.advances(0));
+    assert!(broadcast.advances(1));
+}

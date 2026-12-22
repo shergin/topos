@@ -55,6 +55,16 @@ impl Expression {
         }
     }
 
+    /// Returns whether the element of this expression changes with a
+    /// step along `axis`: some view it reads moves along that axis.
+    pub(super) fn advances(&self, axis: usize) -> bool {
+        match self {
+            Expression::Read(view) => view.advances(axis),
+            Expression::Unary(_, operand) => operand.advances(axis),
+            Expression::Binary(_, left, right) => left.advances(axis) || right.advances(axis),
+        }
+    }
+
     /// Returns the walk a loop computing this expression needs: flat
     /// when every view it reads does, nested otherwise.
     pub(super) fn walk(&self) -> Walk {
