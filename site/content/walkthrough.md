@@ -94,7 +94,7 @@ let oracle = network.forward(&parameters, []);
 let engine_gradient = oracle.backward(loss).parameters(&parameters);
 ```
 
-A plan under `Exact` must reproduce those bits. Under `Fast`, the default, a backend feature may serve large products with sums in a different order; that difference is a labeled choice on the entry, never a silent effect of a feature flag.
+A plan under `Exact` must reproduce those bits. Under `Fast`, the default, a backend feature may serve large products with sums in a different order, and in every build the `tanh` runs on the crate's own vector kernel, within 2 units in the last place; that difference is a labeled choice on the entry, never a silent effect of a feature flag.
 
 ```rust
 let declare = || network.entry(adjoints.roots()).observe([hidden]);

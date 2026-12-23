@@ -81,7 +81,8 @@ and takes `Parameters` per call, so it holds no state.
 `Plan::forward` matches the interpreter bit for bit wherever
 only exact kernels serve. `Plan::emit_stablehlo` writes the
 plan as text; `Plan::emit_rust` writes it as one Rust function,
-bit-identical to the interpreter, that reads the weights
+bit-identical to the interpreter when the plan is `Exact`, that
+reads the weights
 `Plan::sources` packs. `Plan::fingerprint` hashes the plan's
 structure, so emitted code can refuse weights packed from another
 plan.
@@ -179,8 +180,10 @@ nearest-even. Accumulations stay in `f32` until the final total.
 the crate's fused kernels, and StableHLO emission. Opt-in cargo
 features; declines fall to the interpreter.
 
-**Numerics.** `Fast` (default) may reorder float math. `Exact`
-is interpreter bits, in every build. A labeled choice on the
+**Numerics.** `Fast` (default) may reorder float math, and in
+every build computes `exp` and `tanh` with vector kernels within
+2 ulp of the reference. `Exact` is interpreter bits, in every
+build. A labeled choice on the
 entry, not a feature flag.
 
 See [Acceleration](acceleration.md).

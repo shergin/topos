@@ -25,8 +25,12 @@ The format is based on [Keep a Changelog], and this project adheres to
   becomes an argument `&[usize; count]`, whose indices are checked
   against the table's row count when the function runs; a recorded
   constant's indices were checked when it was built and are not
-  checked again. The function therefore computes the bits of
-  `Network::forward`, and a call keeps every value on the stack.
+  checked again. No sum is reordered, so what the function computes
+  depends on the plan's posture: from an `Exact` plan it computes the
+  bits of `Network::forward`; from a `Fast` plan, the default, every
+  `exp` and `tanh` uses the fast kernels below, and the function
+  equals a `Fast` plan run in the default build bit for bit. A call
+  keeps every value on the stack.
   Every operation lowers, so a whole training step's loss and
   gradients emit for dense, convolutional, attention, and embedding
   models alike. Two unusual plans are refused with errors of their
@@ -34,17 +38,18 @@ The format is based on [Keep a Changelog], and this project adheres to
   model computes instead of taking it as an input or a recorded
   constant (it names both nodes), and `EmitError::SelectionElements`,
   an input used both as a selection and as an ordinary matrix. The
-  emitted files under `tests/emitted/` are checked in, pinned as text by one test target,
-  and compiled and compared bitwise with the interpreter in `f32` and
-  `f64` by another.
+  emitted files under `tests/emitted/` are checked in, pinned as text
+  by one test target, and compiled by another, in `f32` and `f64`:
+  those written from `Exact` plans are compared bitwise with the
+  interpreter, and their `_fast` twins bitwise with a `Fast` plan run.
 - `Plan::sources(&parameters)` packs every parameter and leaf an
   emitted function reads into one contiguous `Sources` block, in
   schedule order. A selection recorded as a constant (positions, for
   instance) goes into a second block of row indices, which the
   function reads through `Sources::indices` under the same
-  fingerprint check as `Sources::of`. Packing is the one step that validates and
-  allocates; pack again after the weights change, while the old block
-  keeps serving the values it was packed from.
+  fingerprint check as `Sources::of`. Packing is the one step that
+  validates and allocates; pack again after the weights change, while
+  the old block keeps serving the values it was packed from.
 - `Plan::fingerprint()` returns a `Fingerprint`, a 64-bit FNV-1a hash
   of the plan's canonical text: the scheduled operations, their
   operands by rank, their shapes, and the declared results, with no
@@ -67,8 +72,51 @@ The format is based on [Keep a Changelog], and this project adheres to
   an M1 Pro, `f32`, one sample: about 205 ns and no allocations,
   against 2.3 us and 32 allocations.
 
+- The crate's own vector kernels for `exp` and `tanh`, in `f32` and
+  `f64`: branch-free safe Rust, no dependency, no feature flag. Under
+  the `Fast` posture they serve every `exp` and `tanh` in every build,
+  as the new `Backend::Vector`, which ends every map chain (so a
+  hardware backend that declines a map hands it to them) and appears
+  in `Backend::tallied`. Measured on an M1 Pro against `libm`, over
+  every `f32` input and sampled `f64` ones: `exp` `f32` 0.85 ns per
+  element (3.7 to 5.6 times faster), at most 1 ulp (unit in the last
+  place) from `libm`; `tanh` `f32` 1.3 ns (6.1 to 6.7 times), at most
+  2 ulp from `libm` and 1 from the correctly rounded value; `exp`
+  `f64` 1.8 ns (2.9 to 3.4 times) and `tanh` `f64` 2.8 ns (3.9 to 4.1
+  times), at most 2 ulp. Every result is inside the existing envelope
+  for accelerated maps, `4 * EPSILON * (1 + |expected|)`, and NaN,
+  infinities, signed zero, subnormals, and the overflow thresholds
+  answer as `libm` does. One known flaw: `exp` in `f64` is not
+  monotonic for small arguments, and adjacent inputs can answer up to
+  2 ulp out of order. On x86-64 the loops vectorize at SSE2 and AVX2
+  (read from the assembly, not timed), except the standalone `f64`
+  `exp` loop at SSE2. The new provided method `Elementary::fast(&self,
+  MapOperation)` is the per-element reading the kernels and `Fast`
+  emitted code call; its default is the exact method, and an
+  out-of-tree element opts in by overriding it.
+
 ### Changed
 
+- **The default posture now changes results in the default build.**
+  Under `Numerics::Fast`, the default for plans, entries, and direct
+  tensor calls, every `exp` and `tanh` now runs on the fast kernels,
+  and so does the `exp` inside `softmax`, `log_softmax`, `logsumexp`,
+  and `cross_entropy`. A model that uses any of them computes
+  slightly different numbers than before, by at most 2 ulp per
+  operation, in every build including the default one; a model that
+  uses none of them is unchanged. Training trajectories, losses, and
+  printed digits can move accordingly. To get the previous bits, ask
+  for them: `.numerics(Numerics::Exact)` on the entry, or
+  `Numerics::exactly(|| ...)` around direct tensor calls.
+  `Network::forward` is always exact and is unchanged.
+- The whole-training-step table in `docs/acceleration.md` is
+  re-measured on the current tree, one sample per cell (two for the
+  default build on `mnist`): `accelerate` saves 16% of a step on
+  `mnist` and 31% on `cifar10`; `metal` saves 17% on `cifar10` and
+  nothing on `mnist`, where every product is below its size
+  threshold and the run prints the default build's digits. The
+  default and `simd` map figures there now read 0.78 Gelem/s for
+  `f32` `tanh`.
 - The reference matrix product keeps a fixed-width tile of up to 32
   adjacent output columns in registers through the whole inner axis,
   instead of loading and storing a row of accumulators at every inner

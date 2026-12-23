@@ -141,7 +141,8 @@ hidden, declared readable: [[0.7615942, 0.5005202]]
 
 exact plan == interpreter, bit for bit: asserted
 recorded gradient == engine scan, bit for bit: asserted
-fast plan == exact plan: yes; no backend claimed any of this graph in this build
+fast plan == exact plan: yes; on these values the fast kernels answered
+the reference bits, which `Fast` permits but does not promise
 
 loss before training, then after each of five steps of size 0.05:
   0.8305, 0.5910, 0.3760, 0.2014, 0.0826, 0.0260

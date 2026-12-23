@@ -29,8 +29,8 @@
 //! counting the heap allocations each makes per call.
 //!
 //! Every operation lowers, so convolutional, attention, and embedding
-//! models emit too and match the interpreter bit for bit; the timings
-//! here are for the small dense network only.
+//! models emit too, bit for bit with the interpreter from an `Exact`
+//! plan; the timings here are for the small dense network only.
 //!
 //! One caveat comes from keeping the generator and the serving code in
 //! one binary, for the sake of a single example. A model change that
@@ -254,8 +254,9 @@ fn main() -> ExitCode {
         );
         println!("request {index}: score {score:>12.8}, identical bits to `Network::forward`");
     }
-    println!("\nThe function calls the same kernels in the same order as the interpreter,");
-    println!("so the scores agree in every bit, not just approximately.");
+    println!("\nThe function calls the interpreter's kernels in the same order. The default");
+    println!("posture approximates only `exp` and `tanh`, and this network has neither,");
+    println!("so the scores agree in every bit.");
 
     banner("6. time a call");
     let features = request(0);

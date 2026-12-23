@@ -6,7 +6,7 @@
 
 <h1>An autodiff compiler stack, small enough to read.</h1>
 
-<p class="lede">Record a graph once. Then read it: run it, differentiate it, schedule it, emit it. The tape is the spec and nothing rewrites it. The weights are yours. Every faster reading has to match the slow, obvious one, bit for bit, and a claim is one assert away from proof.</p>
+<p class="lede">Record a graph once. Then read it: run it, differentiate it, schedule it, emit it. The tape is the spec and nothing rewrites it. The weights are yours. Every faster reading has to match the slow, obvious one, bit for bit when you ask for exact numerics, and a claim is one assert away from proof.</p>
 
 ```sh
 cargo add topos

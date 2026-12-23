@@ -30,5 +30,5 @@ Choose which scalar to differentiate and which interior to observe from the cont
 
 - Record the README's loss, `w * x - y` squared, and watch the derivative append four Leaf-then-Add pairs: one gradient started at zero, one consumer's share added at a time. That is accumulation, stated once in the engine.
 - Add `h = tanh(x @ w)` as a second line and observe it. One line of the plan turns from `freed` to `kept`; nothing else moves.
-- Turn on exact numerics. On this page no backend is ever on, so the plan's values do not change, and that is the point: `Exact` is the interpreter's bits in every build.
+- Turn on exact numerics. On this page no hardware backend is on, so the plan's values change only where it takes an `exp` or a `tanh`, which `Fast` computes with the crate's own vector kernels: `Exact` is the interpreter's bits in every build.
 - Write `log_softmax(x @ w, 1)` and read the StableHLO: the stable composition an industrial compiler receives, one fused primitive and the plain arithmetic around it.

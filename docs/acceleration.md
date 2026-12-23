@@ -1,13 +1,18 @@
 # Acceleration
 
-Backends are opt-in cargo features. Turn one on and dispatch
-happens inside the payload: nothing to call, nothing to configure.
-Whatever a backend declines, the interpreter still runs. Features
-change speed, not which programs you can write.
+Hardware backends are opt-in cargo features; the crate's own
+vector kernels for `exp` and `tanh` are in every build. Turn a
+feature on and dispatch happens inside the payload: nothing to
+call, nothing to configure. Whatever a backend declines, the
+interpreter still runs. Features change speed, not which programs
+you can write.
 
 The interpreter's bits stay the spec. A faster kernel that reorders
-float math is a labeled `Fast` run, never a silent effect of a
-feature flag.
+float math or approximates a function is a labeled `Fast` run,
+never a silent effect of a feature flag. `Fast` is the default
+posture (the fidelity a run demands of its kernels), so a default
+run differs from the interpreter wherever a model takes an `exp`
+or a `tanh`; see [Fast and exact](#fast-and-exact).
 
 The tables are a snapshot from one Apple M1 Pro. They show
 order-of-magnitude and which rung wins, not a promise for your
@@ -37,14 +42,20 @@ product does not pay compilation.
 
 | feature | speeds | where |
 |---|---|---|
-| default | auto-vectorized slices | everywhere |
+| default | auto-vectorized slices; vector `exp`/`tanh` under `Fast` | everywhere |
 | `simd` | dense `f32`/`f64` products | everywhere (the Linux story) |
 | `accelerate` | products, maps, batch-norm | macOS; a stub elsewhere |
 | `metal` | large `f32` products and maps | macOS; a stub elsewhere |
 | `cuda` | large `f32`/`f64` products | Linux; experimental |
 
 **Default.** Pure Rust. Dense products on a slice path shaped for
-the auto-vectorizer; bit-identical to the naive loop.
+the auto-vectorizer; bit-identical to the naive loop. Under `Fast`,
+`exp` and `tanh` maps (including the `exp` inside softmax and
+cross-entropy) run on the crate's own branch-free kernels
+(`Backend::Vector`), several times faster than the scalar `libm`
+reference and within 2 ulp of it (a ulp, unit in the last place,
+is the gap between adjacent floats). They close every map chain,
+so a hardware backend that declines a map hands it to them.
 
 **`simd`.** Portable CPU microkernels (`matrixmultiply`),
 single-threaded, AVX-512 / AVX2 / NEON at run time. Transposed
@@ -73,8 +84,8 @@ Matrix products, 512- to 2048-square; maps are `f32 tanh` at
 
 | build | products | maps |
 |---|---|---|
-| default | 25–33 GFLOP/s `f32`, 13–18 `f64` | 0.4 Gelem/s |
-| `simd` | 96 GFLOP/s `f32`, 47 `f64` | 0.4 Gelem/s |
+| default | 25–33 GFLOP/s `f32`, 13–18 `f64` | 0.78 Gelem/s |
+| `simd` | 96 GFLOP/s `f32`, 47 `f64` | 0.78 Gelem/s |
 | `accelerate` | 1.6 TFLOP/s `f32`, 550 GFLOP/s `f64` | 1.2 Gelem/s |
 | `metal` | 1.4 TFLOP/s `f32` at large sizes; no `f64` | 2.2–2.7 Gelem/s above 128k |
 
@@ -85,6 +96,13 @@ more than 4 KiB apart (2048-square `f32`, 1024-square `f64`), where
 it streams rows as before. `cargo bench --bench gemm -- square`
 reproduces it.
 
+The default and `simd` maps are the crate's vector `tanh` under
+`Fast`, measured by `cargo bench --bench elementwise -- tanh` (2M
+elements); the scalar `libm` path, which `Exact` runs, measures
+0.14 Gelem/s on the same bench. The table used to quote 0.4 for
+it, from an 8M-element sweep that is not in the repository and that
+this bench does not reproduce.
+
 The `simd` row is NEON on that M1; on x86 it is AVX-512 or AVX2
 and should be the same order. The naive strided loop is 0.4
 GFLOP/s there: the correctness anchor and the fallback for exotic
@@ -94,19 +112,21 @@ Whole training steps, same snapshot (batch 64, `f32`):
 
 | build | `mnist` ms/step | `cifar10` ms/step |
 |---|---|---|
-| default | 81.8 | 345.5 |
-| `accelerate` | 68.4 (−16%) | 244.4 (−29%) |
-| `metal` | 81.6 (0%) | 287.0 (−17%) |
+| default | 81.8 | 355.5 |
+| `accelerate` | 68.7 (−16%) | 246.1 (−31%) |
+| `metal` | 83.8 (+2%) | 295.4 (−17%) |
 
-The wins track how much of the step is a product, not the ladder
-ratios: these convolutions are skinny, and window fills still
-run the built-in paths. The backends' margins narrowed when the
-default build's own products got faster: there is less product
-time left to save. Metal's flat MNIST row is the threshold
-working — every product sits below the bar, so the run matches
-the default bits and prints the same loss and accuracy.
-Accuracies differ across the other `Fast` builds because each
-backend sums in its own order; each trajectory is valid.
+One sample per cell, except the default `mnist` cell, which is the
+first of two runs (81.8 and 81.6). The wins track how much of the
+step is a product, not the ladder ratios: these convolutions are
+skinny, and window fills still run the built-in paths. Metal's
+MNIST row is the threshold working — every product sits below the
+bar, so the run prints the default build's loss and accuracy to
+every digit and saves nothing. Its +2% is one sample; repeated
+runs of one binary differed by up to 2% here when other work
+shared the machine. Accuracies differ across the other `Fast`
+builds because each backend sums in its own order; each
+trajectory is valid.
 
 Broadcasts are views, not copies: a stride-0 window over the
 source. The default build already runs them at slice speed
@@ -121,10 +141,37 @@ binary never disagree.
 
 `Network::forward` — whole-spec evaluation, the proving road — is
 exact by construction: its bits are the same in every build, on
-every platform. What `Fast` (an entry's default) gives up is
-bit-identity with that oracle: hardware reassociates sums.
-`Exact` restores those bits in the same process — a labeled
-choice, not a feature flag.
+every platform. What `Fast` (the default for entries and for
+direct tensor calls) gives up is bit-identity with that oracle,
+in two ways. Hardware backends reassociate sums. And in every
+build, the default one included, `exp` and `tanh` (so also
+`softmax`, `log_softmax`, `logsumexp`, and `cross_entropy`) run on
+the vector kernels, each result within 2 ulp of `libm`'s. Every
+other operation in the default build still answers the
+interpreter's bits under `Fast`. `Exact` restores those bits in
+the same process — a labeled choice, not a feature flag — and
+`Numerics::exactly(|| ...)` does the same for direct tensor
+calls.
+
+Measured on the same M1 Pro, against `libm` (all `f32` inputs
+checked exhaustively, `f64` sampled):
+
+| kernel | time per element | speedup | largest error vs `libm` |
+|---|---|---|---|
+| `exp` `f32` | 0.85 ns | 3.7–5.6x | 1 ulp |
+| `tanh` `f32` | 1.3 ns | 6.1–6.7x | 2 ulp (1 from the correctly rounded value) |
+| `exp` `f64` | 1.8 ns | 2.9–3.4x | 2 ulp |
+| `tanh` `f64` | 2.8 ns | 3.9–4.1x | 2 ulp |
+
+Every result is inside the envelope the crate already allows an
+accelerated map (the tolerance a `Fast` kernel is tested against):
+`4 * EPSILON * (1 + |expected|)`. NaN, infinities, signed zero,
+subnormals, and the overflow thresholds answer as `libm` does. One
+known flaw: `exp` in `f64` is not monotonic for small arguments;
+two adjacent inputs can answer up to 2 ulp out of order. On x86-64
+the loops were checked in the assembly, not timed: they vectorize
+at baseline SSE2 and at AVX2, except the standalone `f64` `exp`
+loop at SSE2.
 
 ```rust
 let exact = network.entry([loss]).numerics(Numerics::Exact).lower();
@@ -133,6 +180,8 @@ let fast = network.entry([loss]).lower();
 
 A dependency that enables `topos/accelerate` enables it for the
 whole binary. An `Exact` entry still computes interpreter bits.
+An out-of-tree element type opts into a fast reading of its own
+by overriding `Elementary::fast`; the default is exact.
 
 Which backend actually served is run-time data: wrap any region in
 `Backend::tallied` and read the per-formula tally — coverage
@@ -197,12 +246,26 @@ The `Plan::forward` figure includes wrapping the input array in a
 tensor. The gap is the interpreter's overhead, so it narrows as the
 arithmetic grows.
 
-The function calls the interpreter's own kernels in the recorded
-order and reorders no sum, so it returns the bits of
-`Network::forward`, not an approximation. The emitted files under
-[`tests/emitted/`](../tests/emitted/) are checked in, and the test
-suite compiles them and compares every result with the interpreter
-bitwise, in `f32` and `f64`.
+The function reorders no sum, and it follows the plan's posture.
+Emitted from an `Exact` plan, it returns the bits of
+`Network::forward`, not an approximation. Emitted from a `Fast`
+plan, the default, it writes every `exp` and `tanh` with the
+vector kernels, inside its own loops; it then equals a `Fast` plan
+run in the default build bit for bit, and a model with no `exp` or
+`tanh` (the ReLU networks above) still gets the interpreter's
+bits. The emitted files under [`tests/emitted/`](../tests/emitted/)
+are checked in, emitted from both postures, and the test suite
+compiles them and compares their results bitwise, in `f32` and
+`f64`: with the interpreter for `Exact` plans, and with a `Fast`
+plan run for `Fast` ones.
+
+The same machine, a `[32, 64, 32, 1]` tanh network, `f32`, one
+sample per call:
+
+| posture | `Plan::forward` | emitted function |
+|---|---|---|
+| `Exact` | 2.9 µs | 980 ns |
+| `Fast` | 2.3 µs | 350 ns |
 
 Limits today:
 
@@ -226,6 +289,7 @@ Limits today:
 ## For a new element
 
 Override `Elementary::gemm` and `Elementary::map` to route a
-number type onto kernels; the defaults compute on the built-in
-paths. The engine never sees this. See [The element is the
-seam](principles/element.md).
+number type onto kernels, and `Elementary::fast` to give it a
+fast per-element reading of a map; the defaults compute on the
+built-in paths, exactly. The engine never sees this. See [The
+element is the seam](principles/element.md).

@@ -153,7 +153,8 @@ fn main() {
 
     // A plan under `Exact` must reproduce those bits. Under `Fast`,
     // the default, a backend feature may serve large products with
-    // sums in a different order; that difference is a labeled
+    // sums in a different order, and in every build the `tanh` runs
+    // on the crate's vector kernel; that difference is a labeled
     // choice on the entry, never a silent effect of a feature flag.
     let exact = declare().numerics(Numerics::Exact).lower();
     let exact_run = exact.forward(&parameters, []);
@@ -177,9 +178,8 @@ fn main() {
     println!("\nexact plan == interpreter, bit for bit: asserted");
     println!("recorded gradient == engine scan, bit for bit: asserted");
     if bits_equal(fast_run.of(loss), exact_run.of(loss)) {
-        println!(
-            "fast plan == exact plan: yes; no backend claimed any of this graph in this build"
-        );
+        println!("fast plan == exact plan: yes; on these values the fast kernels answered");
+        println!("the reference bits, which `Fast` permits but does not promise");
     } else {
         println!("fast plan == exact plan: no; a backend served part of this graph under Fast,");
         println!("and Exact is how you ask for the reference bits back");

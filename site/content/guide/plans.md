@@ -54,7 +54,7 @@ The catalog matches structures over the frozen columns — a windowed product, a
 
 ## Exact and Fast
 
-Results are a function of the payloads, the compiled features, the numerics posture, and the machine. `Network::forward` is exact by construction: its bits are the same in every build, on every platform. A plan under `Numerics::Exact` computes those same bits in the same process, whatever backend features are compiled in. Under `Fast` — an entry's default — a backend may serve large products with sums in its own order; that is a labeled choice on the entry, never a silent effect of a feature flag.
+Results are a function of the payloads, the compiled features, the numerics posture, and the machine. `Network::forward` is exact by construction: its bits are the same in every build, on every platform. A plan under `Numerics::Exact` computes those same bits in the same process, whatever backend features are compiled in. Under `Fast` — an entry's default — a backend may serve large products with sums in its own order, and in every build `exp` and `tanh` run on the crate's own vector kernels, within 2 units in the last place of the reference; that is a labeled choice on the entry, never a silent effect of a feature flag.
 
 {{figure plan_exact_fast}}
 
