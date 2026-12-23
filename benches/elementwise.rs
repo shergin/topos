@@ -51,6 +51,22 @@ fn elementwise(criterion: &mut Criterion) {
     group.bench_function("f32/tanh-2m", |bencher| {
         bencher.iter(|| left.tanh());
     });
+    // The same fill shifted into `[1, 3)`, so `sqrt` and `ln` stay finite.
+    let positive = Tensor::new(
+        [len],
+        left.to_vec()
+            .into_iter()
+            .map(|element| element + 2.0)
+            .collect::<Vec<f32>>(),
+    );
+    group.throughput(Throughput::Elements(len as u64));
+    group.bench_function("f32/sqrt-2m", |bencher| {
+        bencher.iter(|| positive.sqrt());
+    });
+    group.throughput(Throughput::Elements(len as u64));
+    group.bench_function("f32/ln-2m", |bencher| {
+        bencher.iter(|| positive.ln());
+    });
 
     let left = Tensor::new([len / 4], vec![0.5_f64; len / 4]);
     let right = Tensor::new([len / 4], vec![0.25_f64; len / 4]);
