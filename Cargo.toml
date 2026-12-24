@@ -12,7 +12,7 @@ repository = "https://github.com/shergin/topos"
 homepage = "https://shergin.github.io/topos/"
 documentation = "https://docs.rs/topos"
 license = "MIT OR Apache-2.0"
-keywords = ["autograd", "autodiff", "backpropagation", "machine-learning", "educational"]
+keywords = ["autodiff", "autograd", "machine-learning", "neural-network", "inference"]
 categories = ["science", "mathematics"]
 
 # The logo is repository furniture, not something a dependent

@@ -4,9 +4,9 @@
 
 <div class="hero-text">
 
-<h1>An autodiff compiler stack, small enough to read.</h1>
+<h1>The ML compiler that shows its work.</h1>
 
-<p class="lede">Record a graph once. Then read it: run it, differentiate it, schedule it, emit it. The tape is the spec and nothing rewrites it. The weights are yours. Every faster reading has to match the slow, obvious one, bit for bit when you ask for exact numerics, and a claim is one assert away from proof.</p>
+<p class="lede">Topos is an embeddable autodiff compiler for static models in Rust. You write a model once, with its shapes fixed; topos runs it, differentiates it, and trains it, and every stage prints. A plain, slow interpreter defines the right answer, and you name how far a faster plan may depart from it. When the model is finished, it can be written out as an ordinary Rust function in your own program.</p>
 
 ```sh
 cargo add topos
@@ -95,7 +95,7 @@ This table is the compiler. It is small enough to read because there is nothing 
 <tr><td>trace</td><td><code>Tape::differentiate</code></td><td>the same rules recording themselves as more spec</td></tr>
 <tr><td>schedule</td><td><code>BoundEntry::lower</code></td><td>a <code>Plan</code>: keep-set, liveness, elections — <a href="guide/plans/">entries and plans</a></td></tr>
 <tr><td>catalog</td><td><code>Plan::patterns</code></td><td>the offers a run elected, as data, never as rewrites</td></tr>
-<tr><td>text</td><td><code>Plan::emit_stablehlo</code></td><td>the plan for an industrial compiler — <a href="guide/emission/">emission</a></td></tr>
+<tr><td>text</td><td><code>Plan::emit_stablehlo</code>, <code>Plan::emit_rust</code></td><td>the plan for an industrial compiler, or as a Rust function for your own crate — <a href="guide/emission/">emission</a></td></tr>
 </tbody>
 </table>
 
@@ -184,8 +184,8 @@ This table is the compiler. It is small enough to read because there is nothing 
 <li><a href="guide/recording/">Recording</a><span>Tapes, values, symbols, shapes at record time, sealing and reopening.</span></li>
 <li><a href="guide/differentiation/">Differentiation</a><span>Engine scan, recorded reverse mode, seeds, second derivatives, forward mode from outside.</span></li>
 <li><a href="guide/training/">Training</a><span>Spec and state, learning rates as clones, optimizers, twins, checkpoints.</span></li>
-<li><a href="guide/plans/">Entries and plans</a><span>Observability, liveness, skipped nodes, patterns, Exact and Fast.</span></li>
-<li><a href="guide/emission/">Emission</a><span>The plan as StableHLO, raises, result order, conformance.</span></li>
+<li><a href="guide/plans/">Entries and plans</a><span>Observability, liveness, skipped nodes, patterns, and the postures: Exact, Portable, Fast.</span></li>
+<li><a href="guide/emission/">Emission</a><span>The plan as StableHLO or as a Rust function, raises, result order, conformance.</span></li>
 <li><a href="guide/facades/">The neural tier</a><span>Every layer is a spelling over the public operations, and the dump proves it.</span></li>
 <li><a href="guide/elements/">The element seam</a><span>Bring your own number.</span></li>
 <li><a href="guide/acceleration/">Acceleration</a><span>Opt-in backends, the measured ladder, and the tally.</span></li>
