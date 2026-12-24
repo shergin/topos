@@ -95,11 +95,13 @@ the core owns.
    is the executable spec: whole-spec evaluation always walks the
    reference paths, so its bits are the same in every build, on
    every platform. Every plan, backend, and emitted module must
-   reproduce those bits under the exact posture; a compiled
-   backend serves only under the fast posture a plan or a scope
-   declares. Seeded runs replay exactly; anything
-   that reorders float math is that labeled option, never a silent
-   one.
+   reproduce those bits under the exact posture. A departure from
+   them is declared, never inferred: a faster kernel serves only
+   under a posture that a plan or a scope names, the crate's own
+   under `Portable` and a hardware backend under `Fast`, and nothing
+   has a default posture. Seeded runs replay exactly; anything that
+   approximates a function or reorders float math is that labeled
+   option, never a silent one.
 4. **Composition is the default.** A fused or native form buys
    its way in with a measured reason — float behavior or real
    cost. The primitives compose; specialized spelling is earned.

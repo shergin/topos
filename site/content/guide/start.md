@@ -133,7 +133,7 @@ The features:
 | `cuda` | cuBLAS through `dlopen`, so a missing toolkit does not fail the build (Linux) |
 | `evcxr` | rich cards in an Evcxr notebook — [notebooks](../notebooks/) |
 
-Features change speed, not which programs you can write. Whatever a backend declines, the interpreter runs.
+The backend features make `Fast` plans faster; no feature changes which programs you can write. Whatever a backend declines, the crate's own kernels run.
 
 ## Where next
 

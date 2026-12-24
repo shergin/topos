@@ -108,9 +108,9 @@ fn the_chain_accepts_exactly_when_a_member_is_available() {
 
 #[test]
 fn the_exact_posture_admits_no_envelope_kernel() {
-    // Every chain member's cell is envelope-fidelity today, so under
-    // `Exact` the fidelity rule empties the chain and the reference paths
-    // compute — the old decline-by-fiat, now a consequence.
+    // Every chain member's cell is envelope- or portable-fidelity
+    // today, so under `Exact` the fidelity rule empties the chain and
+    // the reference paths compute.
     let a = vec![0.5_f32; GEMM_EXTENT * GEMM_EXTENT];
     let b = a.clone();
     let task = GemmTask::new(

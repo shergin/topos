@@ -168,7 +168,7 @@ pub const SECTIONS: &[Section] = &[
                     &[
                         (
                             "## Turn it on",
-                            "{{figure accel_status | What the backends answer in the build that made this page: no feature is on, so every one declines and the interpreter serves. Turn a feature on and the same line reports `ready`.}}",
+                            "{{figure accel_status | What the backends answer in the build that made this page. `Vector`, `Fused`, and `StableHlo` are the crate's own and are ready in every build. The other four each sit behind a cargo feature, and none is on here. Turn one on, on a machine that supports it, and its line reports `ready`.}}",
                         ),
                         (
                             "## Measured",

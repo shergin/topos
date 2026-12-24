@@ -8,6 +8,6 @@
         let error = w * x - y;
         [error * error].detach()
     });
-    let plan = network.entry([loss]).lower(Numerics::Fast);
+    let plan = network.entry([loss]).lower(Numerics::Exact);
     show::text(plan.emit_rust("loss").expect("every operation here lowers"))
 }

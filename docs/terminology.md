@@ -178,8 +178,9 @@ nearest-even. Accumulations stay in `f32` until the final total.
 ## Acceleration
 
 **Backend.** An implementer of named formulas: hardware kernels,
-the crate's fused kernels, and StableHLO emission. Opt-in cargo
-features; declines fall to the interpreter.
+the crate's own vector and fused kernels, and StableHLO emission.
+The hardware ones are opt-in cargo features that serve under
+`Fast`; what they decline falls to the crate's own kernels.
 
 **Numerics.** The posture of a run: what its bits may depend on.
 `Exact` is interpreter bits, in every build. `Portable` computes

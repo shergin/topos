@@ -4,18 +4,19 @@ Hardware backends are opt-in cargo features; the crate's own
 vector kernels for `exp` and `tanh` are in every build. Turn a
 feature on and a `Fast` plan dispatches inside the payload: nothing
 to call, nothing to configure. Whatever a backend declines, the
-interpreter still runs. Features change speed, not which programs
-you can write.
+crate's own kernels still run. Features change speed, not which
+programs you can write.
 
 The interpreter's bits stay the spec. A faster kernel that
 approximates a function or reorders float math is a labeled
-`Portable` or `Fast` run, never a silent effect of a feature flag. A plan has no default
-posture (the fidelity its runs demand of their kernels): you name
-one when you lower the entry. Tensor arithmetic outside a run
-computes the interpreter's bits unless you put it in a `Portable`
-or a `Fast` scope. A plan under either one differs from the
-interpreter wherever a model takes an `exp` or a `tanh`; see
-[Fast and exact](#fast-and-exact).
+`Portable` or `Fast` run, never a silent effect of a feature flag.
+A plan has no default posture (the fidelity its runs demand of
+their kernels): you name one when you lower the entry. Tensor
+arithmetic outside a run computes the interpreter's bits unless you
+put it in a `Portable` or a `Fast` scope. A plan under either one
+can differ from the interpreter wherever a model takes an `exp` or
+a `tanh`, and a `Fast` plan also wherever a hardware backend
+serves; see [Fast and exact](#fast-and-exact).
 
 The tables are a snapshot from one Apple M1 Pro. They show
 order-of-magnitude and which rung wins, not a promise for your
@@ -53,13 +54,13 @@ product does not pay compilation.
 
 **Default.** Pure Rust. Dense products on a slice path shaped for
 the auto-vectorizer; bit-identical to the naive loop. Under
-`Portable` and `Fast`, `exp` and `tanh` maps (including the `exp` inside softmax and
-cross-entropy) run on the crate's own branch-free kernels
-(`Backend::Vector`), several times faster than the scalar `libm`
-reference and within 2 ulp of it (a ulp, unit in the last place,
-is the gap between adjacent floats). Under `Fast` they close every
-map chain, so a hardware backend that declines a map hands it to
-them; under `Portable` they are the whole chain.
+`Portable` and `Fast`, `exp` and `tanh` maps (including the `exp`
+inside softmax and cross-entropy) run on the crate's own
+branch-free kernels (`Backend::Vector`), several times faster than
+the scalar `libm` reference and within 2 ulp of it (a ulp, unit in
+the last place, is the gap between adjacent floats). Under `Fast`
+they close every map chain, so a hardware backend that declines a
+map hands it to them; under `Portable` they are the whole chain.
 
 **`simd`.** Portable CPU microkernels (`matrixmultiply`),
 single-threaded, AVX-512 / AVX2 / NEON at run time. Transposed
@@ -160,6 +161,10 @@ them. Across builds and releases:
   same ones, on every machine.
 - `Fast` bits may change with any build.
 
+One exception holds under all three: a not-a-number (the result of
+`0.0 / 0.0`, say) stays one everywhere, but its sign and payload
+bits are the target's.
+
 `Network::forward` — whole-spec evaluation, the proving road — is
 exact by construction: its bits are the same in every build, on
 every platform. `BoundEntry::interpret`, the same walk over one
@@ -185,9 +190,10 @@ serve, and they reassociate sums. In a build with no backend
 feature there is none to serve, so `Fast` and `Portable` agree bit
 for bit.
 
-`Exact` restores those bits in the same process — a labeled
-choice, not a feature flag — and `Numerics::Exact.scope(|| ...)`
-does the same for direct calls inside a wider scope.
+`Exact` restores the interpreter's bits in the same process — a
+labeled choice, not a feature flag — and
+`Numerics::Exact.scope(|| ...)` does the same for direct calls
+inside a wider scope.
 
 Measured on the same M1 Pro, against `libm` (all `f32` inputs
 checked exhaustively, `f64` sampled):
@@ -200,7 +206,7 @@ checked exhaustively, `f64` sampled):
 | `tanh` `f64` | 2.8 ns | 3.9–4.1x | 2 ulp |
 
 Every result is inside the envelope the crate already allows an
-accelerated map (the tolerance a `Fast` kernel is tested against):
+accelerated map (the tolerance such a kernel is tested against):
 `4 * EPSILON * (1 + |expected|)`. NaN, infinities, signed zero,
 subnormals, and the overflow thresholds answer as `libm` does. One
 known flaw: `exp` in `f64` is not monotonic for small arguments;
@@ -349,8 +355,8 @@ Limits today:
 Override `Elementary::gemm` and `Elementary::map` to route a
 number type onto kernels, and `Elementary::fast` to give it a
 fast per-element reading of a map (a function of its argument
-alone, because `Portable` promises that); the defaults compute on the
-built-in paths, exactly. The hooks, `Elementary::batch_norm`
+alone, because `Portable` promises that); the defaults compute on
+the built-in paths, exactly. The hooks, `Elementary::batch_norm`
 among them, are handed the posture as a second argument,
 `numerics: Numerics`, and answer only what meets it: a kernel that
 reorders float math or approximates answers `None` under

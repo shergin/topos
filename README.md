@@ -291,8 +291,9 @@ cargo add topos
 
 Rust 1.88 or newer. The default build is pure Rust, and the crate
 forbids `unsafe` in it. The opt-in features `accelerate`, `simd`,
-`metal`, and `cuda` change speed, not which programs you can write;
-[`docs/acceleration.md`](docs/acceleration.md) says which one to pick.
+`metal`, and `cuda` make `Fast` plans faster and never change which
+programs you can write; [`docs/acceleration.md`](docs/acceleration.md)
+says which one to pick.
 
 `emit_rust` and the fast `exp` and `tanh` are newer than the published
 0.13.2. Until the next release, get them with

@@ -76,104 +76,88 @@ The format is based on [Keep a Changelog], and this project adheres to
   `Network::forward`, and times the call against `Plan::forward`. On
   an M1 Pro, `f32`, one sample: about 205 ns and no allocations,
   against 2.3 us and 32 allocations.
-
 - `Numerics::Portable`, a posture between `Exact` and `Fast`: the
   reference paths plus the crate's own vector `exp` and `tanh`, and no
   hardware backend. It promises the same bits in every build and on
   every machine, within the envelope of the reference; those bits
-  change only in a release whose changelog names the kernel.
+  change only in a release whose changelog names the kernel. One
+  exception holds under every posture: a not-a-number stays one, but
+  its sign and payload are the target's. In a build with no backend
+  feature `Fast` computes exactly what `Portable` computes.
   `Fidelity::Portable` is the matching certificate for a kernel: it
   serves under `Portable` and `Fast`, and not under `Exact`.
 - The crate's own vector kernels for `exp` and `tanh`, in `f32` and
   `f64`: branch-free safe Rust, no dependency, no feature flag. Under
-  the `Portable` and `Fast` postures they serve every `exp` and
-  `tanh` in every build, as the new `Backend::Vector`, which ends
-  every map chain (so under `Fast` a hardware backend that declines a
-  map hands it to them) and appears in `Backend::tallied`. Measured on an M1 Pro against `libm`, over
-  every `f32` input and sampled `f64` ones: `exp` `f32` 0.85 ns per
-  element (3.7 to 5.6 times faster), at most 1 ulp (unit in the last
-  place) from `libm`; `tanh` `f32` 1.3 ns (6.1 to 6.7 times), at most
-  2 ulp from `libm` and 1 from the correctly rounded value; `exp`
-  `f64` 1.8 ns (2.9 to 3.4 times) and `tanh` `f64` 2.8 ns (3.9 to 4.1
-  times), at most 2 ulp. Every result is inside the existing envelope
-  for accelerated maps, `4 * EPSILON * (1 + |expected|)`, and NaN,
-  infinities, signed zero, subnormals, and the overflow thresholds
-  answer as `libm` does. One known flaw: `exp` in `f64` is not
-  monotonic for small arguments, and adjacent inputs can answer up to
-  2 ulp out of order. On x86-64 the loops vectorize at SSE2 and AVX2
-  (read from the assembly, not timed), except the standalone `f64`
-  `exp` loop at SSE2. The new provided method `Elementary::fast(&self,
-  MapOperation)` is the per-element reading the kernels and emitted
-  `Portable` code call; its default is the exact method, and an
-  out-of-tree element opts in by overriding it, with a function of
-  the argument alone.
+  the `Portable` and `Fast` postures they serve every `exp` and `tanh`
+  in every build, as the new `Backend::Vector`, which ends every map
+  chain (so under `Fast` a hardware backend that declines a map hands
+  it to them) and appears in `Backend::tallied`. Its `Map` coverage is
+  declared at `Fidelity::Portable`. Measured on an M1 Pro against
+  `libm`, over every `f32` input and sampled `f64` ones: `exp` `f32`
+  0.85 ns per element (3.7 to 5.6 times faster), at most 1 ulp (unit
+  in the last place) from `libm`; `tanh` `f32` 1.3 ns (6.1 to 6.7
+  times), at most 2 ulp from `libm` and 1 from the correctly rounded
+  value; `exp` `f64` 1.8 ns (2.9 to 3.4 times) and `tanh` `f64` 2.8 ns
+  (3.9 to 4.1 times), at most 2 ulp. Every result is inside the
+  existing envelope for accelerated maps, `4 * EPSILON * (1 +
+  |expected|)`, and NaN, infinities, signed zero, subnormals, and the
+  overflow thresholds answer as `libm` does. One known flaw: `exp` in
+  `f64` is not monotonic for small arguments, and adjacent inputs can
+  answer up to 2 ulp out of order. On x86-64 the loops vectorize at
+  SSE2 and AVX2 (read from the assembly, not timed), except the
+  standalone `f64` `exp` loop at SSE2. The new provided method
+  `Elementary::fast(&self, MapOperation)` is the per-element reading
+  the kernels and emitted `Portable` code call; its default is the
+  exact method, and an out-of-tree element opts in by overriding it,
+  with a function of the argument alone.
 
 ### Changed
 
-- **Breaking** for an exhaustive `match`: `Numerics` and `Fidelity`
-  each have a new variant, `Portable`. To migrate, add the arm; code
-  that treated `Fast` as "not `Exact`" usually wants `Portable`
-  beside it. `Backend::Vector` declares its `Map` coverage at
-  `Fidelity::Portable` (it was `Envelope`). The new posture changes no
-  `Fast` result, and in a build with no backend feature `Portable`
-  computes exactly what `Fast` computes.
-- **Breaking**: a plan has no default posture. `BoundEntry::lower`
-  and `Network::compile` take it as a required argument:
-  `lower(numerics)` and `compile(entry, numerics)`. The
+- **Numerics are explicit.** Nothing has a default posture (the
+  fidelity a run demands of its kernels, and so what its results may
+  depend on). The interpreter and unmarked tensor arithmetic compute
+  the reference bits, and a plan or a scope names any departure from
+  them. In the default build no result changes unless the caller writes
+  `Portable` or `Fast`; with a backend feature on, code that relied on
+  the old default, `Fast`, now gets the reference bits. The entries
+  below are the parts, in the order a migration meets them.
+- **Breaking**: a plan names its posture where it is made.
+  `BoundEntry::lower` and `Network::compile` take it as a required
+  argument: `lower(numerics)` and `compile(entry, numerics)`. The
   `Entry::numerics` field and the `Entry::numerics` and
   `BoundEntry::numerics` builder methods are removed; an entry says
   what to read, not how exactly to compute it, and its notebook card
-  no longer shows a posture. `Numerics` no longer implements
-  `Default`, so the posture is always named, never
-  `Numerics::default()`. To migrate, `.numerics(p).lower()`
+  no longer shows a posture. To migrate, `.numerics(p).lower()`
   becomes `.lower(p)`. A bare `.lower()` must choose:
-  `Numerics::Fast` keeps what that call computed before this change,
-  and `Numerics::Exact` asks for the interpreter's bits.
-- A plan's text names its numerics posture. The summary line of
-  `Plan::describe`, and so the plan's notebook card, reads
-  `plan: forward, exact numerics; ...` (or `portable`, or `fast`)
-  where it read `plan: forward; ...`. A function written by
-  `Plan::emit_rust` states the posture it computes under on its first
-  line, beside the fingerprint: `Numerics::Exact`, or
-  `Numerics::Portable` for a `Portable` or a `Fast` plan. Regenerate
-  checked-in emitted files; only that line changes.
-- **`Fast` now changes results in the default build.** Under
-  `Numerics::Fast`, every `exp` and `tanh` now runs on the fast
-  kernels, and so does the `exp` inside `softmax`, `log_softmax`,
-  `logsumexp`, and `cross_entropy`. A model that uses any of them
-  computes slightly different numbers than 0.13.2 did, by at most
-  2 ulp per operation, in every build including the default one; a
-  model that uses none of them is unchanged. Training trajectories,
-  losses, and printed digits can move accordingly. Nothing changes
-  unless the caller writes `Fast` (or the new `Portable`), at `lower`
-  or `compile` or in a scope: an `Exact` plan, `Network::forward`, and a
-  direct tensor call outside any scope compute the interpreter's
-  bits.
-- **Breaking**: `Numerics::exactly(|| ...)` is replaced by
-  `Numerics::scope`, and a direct tensor call outside a run
-  (`a.matmul(&b)`, `x.tanh()`, an optimizer step) now computes the
-  reference bits and engages no backend, unless it is inside
-  `Numerics::Fast.scope(|| ...)`. Such calls used to run under `Fast`.
-  In the default build a direct `exp` or `tanh` answers the bits
-  0.13.2 computed. With a backend feature on, a direct call no longer
-  engages the backend unless scoped, and that includes a host-side
-  optimizer step: the matrix products of `Muon`, a large `sqrt` in
-  `Adam`. Such code still compiles and runs slower, so check the
-  callers. Runs are unaffected: a plan and the interpreter
-  install their own posture and restore the caller's. A scope holds
-  for the current thread only and does not reach a thread spawned
-  inside it. To migrate, `Numerics::exactly(|| x)` becomes `x`, or
-  `Numerics::Exact.scope(|| x)` inside a `Fast` scope; code that wants
-  the old speed wraps the arithmetic in `Numerics::Fast.scope(|| ...)`,
-  in each thread that does it.
+  `Numerics::Fast` is the posture that call ran under before, and
+  `Numerics::Exact` asks for the interpreter's bits.
+- **Breaking**: `Numerics` no longer implements `Default`. To migrate,
+  write the posture in place of `Numerics::default()`, which was
+  `Numerics::Fast`.
 - **Breaking**: `BoundEntry::interpret` always computes the reference
   bits, as `Network::forward` does, and consults no backend. It no
   longer follows a posture named on the entry; only plans take one.
   A call without `.numerics(..)` still compiles, so check the
   callers: code that interpreted an entry under the old default,
   `Fast`, now gets exact numbers, and runs slower where a backend
-  or a vector `exp` or `tanh` used to serve. For speed, `lower` the
-  entry and run the plan.
+  used to serve. For speed, `lower` the entry and run the plan.
+- **Breaking**: a direct tensor call outside a run (`a.matmul(&b)`,
+  `x.tanh()`, an optimizer step) computes the reference bits and
+  engages no backend, and `Numerics::scope` replaces
+  `Numerics::exactly`. Such calls used to run under `Fast`;
+  `Numerics::Fast.scope(|| ...)` now licenses the ones inside it. In
+  the default build a direct call answers the bits 0.13.2 computed.
+  With a backend feature on, it no longer engages the backend unless
+  scoped, and that includes a host-side optimizer step: the matrix
+  products of `Muon`, a large `sqrt` in `Adam`. Such code still
+  compiles and runs slower, so check the callers. Runs are unaffected:
+  a plan and the interpreter install their own posture and restore the
+  caller's. A scope holds for the current thread only and does not
+  reach a thread spawned inside it. To migrate,
+  `Numerics::exactly(|| x)` becomes `x`, or
+  `Numerics::Exact.scope(|| x)` inside a `Portable` or `Fast` scope;
+  code that wants the old speed wraps the arithmetic in
+  `Numerics::Fast.scope(|| ...)`, in each thread that does it.
 - **Breaking** for element authors: the three `Elementary` hooks,
   `gemm`, `map`, and `batch_norm`, take the posture as a second
   parameter, `numerics: Numerics`, and answering `Some` asserts a
@@ -183,12 +167,35 @@ The format is based on [Keep a Changelog], and this project adheres to
   math or approximates answers `None` under `Numerics::Exact`, and
   under `Numerics::Portable` too unless its bits are the same in every
   build and on every machine; one that answers the reference bits can
-  ignore the parameter. With it,
-  `Fidelity::meets` and `Coverage::meets` take a `Numerics` instead of
-  a `Fidelity`, and `Numerics::fidelity` is removed: write
-  `meets(Numerics::Exact)` for `meets(Fidelity::BitIdentical)` and
-  `meets(Numerics::Fast)` for `meets(Fidelity::Envelope)`. No computed
-  result changes.
+  ignore the parameter. With it, `Fidelity::meets` and
+  `Coverage::meets` take a `Numerics` instead of a `Fidelity`, and
+  `Numerics::fidelity` is removed: write `meets(Numerics::Exact)` for
+  `meets(Fidelity::BitIdentical)` and `meets(Numerics::Fast)` for
+  `meets(Fidelity::Envelope)`. The signatures change no computed
+  result.
+- **Breaking** for an exhaustive `match`: `Numerics` and `Fidelity`
+  each have a new variant, `Portable`. To migrate, add the arm; code
+  that treated `Fast` as "not `Exact`" usually wants `Portable`
+  beside it.
+- **`Fast` now changes results in the default build.** Under
+  `Portable` and `Fast`, every `exp` and `tanh` runs on the vector
+  kernels (or, under `Fast`, on a hardware backend that takes it), and
+  so does the `exp` inside `softmax`, `log_softmax`, `logsumexp`, and
+  `cross_entropy`. A model that uses any of them
+  computes slightly different numbers than 0.13.2 did, by at most
+  2 ulp per operation, in every build including the default one; a
+  model that uses none of them is unchanged. Training trajectories,
+  losses, and printed digits can move accordingly. For the numbers
+  0.13.2 computed in the default build, lower under `Numerics::Exact`.
+- A plan's text names its numerics posture. The summary line of
+  `Plan::describe`, and so the plan's notebook card, reads
+  `plan: forward, exact numerics; ...` (or `portable`, or `fast`)
+  where it read `plan: forward; ...`. A function written by
+  `Plan::emit_rust` states the posture it computes under on its first
+  line, beside the fingerprint: `Numerics::Exact`, or
+  `Numerics::Portable` for a `Portable` or a `Fast` plan. Regenerate a
+  checked-in file that an unreleased version emitted; only that line
+  changes.
 - The whole-training-step table in `docs/acceleration.md` is
   re-measured on the current tree, one sample per cell (two for the
   default build on `mnist`): `accelerate` saves 16% of a step on
