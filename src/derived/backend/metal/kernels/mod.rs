@@ -33,11 +33,15 @@ use self::context::{Context, SetupError};
 const FLOP_THRESHOLD: usize = 1 << 25;
 
 /// Below this many elements the ~100 us dispatch outweighs the GPU's
-/// edge over the next map rung. Measured on the M1 Pro (tanh): the
-/// GPU passes the scalar path near 128k elements and Accelerate's
-/// vForce near 512k, so the gate adapts to which rung stands behind
-/// it; above the gate the GPU reaches 2.7 Gelem/s where vForce holds
-/// 1.2 and the scalar path 0.4.
+/// edge over the next map rung, so the gate adapts to which rung
+/// stands behind it. Measured on the M1 Pro (tanh): the GPU passes
+/// Accelerate's vForce near 512k elements and reaches 2.7 Gelem/s
+/// above the gate, where vForce holds 1.2. Without Accelerate the
+/// next rung is the crate's vector kernel for `exp` and `tanh`
+/// (0.78 Gelem/s) and the scalar `libm` path for every other map
+/// (0.14 for tanh). The 128k gate was placed against the scalar
+/// path, before the vector kernels existed, and has not been
+/// measured against them.
 #[cfg(all(feature = "accelerate", target_os = "macos"))]
 const MAP_THRESHOLD: usize = 1 << 19;
 #[cfg(not(all(feature = "accelerate", target_os = "macos")))]
