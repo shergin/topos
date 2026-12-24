@@ -16,8 +16,9 @@
     let oracle = network.forward(&parameters, []);
     let engine_gradient = oracle.backward(loss).parameters(&parameters);
 
-    // A plan under `Exact` must reproduce the oracle's bits; a
-    // `Fast` plan may let a backend reorder a sum.
+    // A plan under `Exact` must reproduce the oracle's bits. A `Fast`
+    // plan runs the `tanh` on a vector kernel, within 2 ulp, and may
+    // let a hardware backend reorder a sum.
     let declare = || network.entry(adjoints.roots()).observe([hidden]);
     let exact_run = declare().lower(Numerics::Exact).forward(&parameters, []);
     let fast_run = declare().lower(Numerics::Fast).forward(&parameters, []);
@@ -41,7 +42,7 @@
         "recorded gradient == engine scan, bit for bit: asserted".to_string(),
         format!(
             "fast plan == exact plan: {}",
-            if fast_agrees { "yes; no backend claimed any of this graph in this build" } else { "no; a backend served part of it under Fast" }
+            if fast_agrees { "yes, on these values; Fast does not promise it" } else { "no; a faster kernel served part of the graph" }
         ),
     ])
 }

@@ -21,7 +21,7 @@
         "exact == interpreter: asserted, in every build".to_string(),
         format!(
             "fast == exact: {}",
-            if bits(fast.of(loss)) == bits(exact.of(loss)) { "yes, no backend is on in this build" } else { "no: a backend summed in its own order" }
+            if bits(fast.of(loss)) == bits(exact.of(loss)) { "yes, on these values; Fast does not promise it" } else { "no: a faster kernel served part of the graph" }
         ),
     ])
 }

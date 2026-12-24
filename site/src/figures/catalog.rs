@@ -99,7 +99,7 @@ fn plans() -> Vec<Figure> {
         "plan_backward" => ("The engine-backward posture: buffers are retained so `Run::backward` can still scan them. The column says what the analysis *could* release, and the summary reports the retain-all total a run actually holds.", card(72, 16)),
         "plan_live" => ("Live volume along the walkthrough's training plan: the loss, its gradient, and one observed interior. The curve climbs while the forward values are still needed and falls as the chain rule frees them.", card(72, 14)),
         "plan_patterns" => ("A convolution and a max-pool, planned. The catalog found the windowed product and the window reduction it knows, elected them, and the interiors of each match print as `fused`.", card(72, 16)),
-        "plan_exact_fast" => ("Three losses from one graph: the interpreter, an `Exact` plan, and a `Fast` plan. The first two are asserted equal in every build; the third differs only where a backend served and reordered a sum.", card(72, 16)),
+        "plan_exact_fast" => ("Three losses from one graph: the interpreter, an `Exact` plan, and a `Fast` plan. The first two are asserted equal in every build; the third may differ wherever a run takes an `exp` or a `tanh`, which vector kernels compute within 2 ulp, and wherever a hardware backend serves.", card(72, 16)),
     ]
 }
 
@@ -135,7 +135,7 @@ fn acceleration() -> Vec<Figure> {
     catalog![
         "accel_status" => ("Every backend's answer in the build that made this page.", card(72, 16)),
         "accel_products" => ("Dense `f32` products, in GFLOP/s, from the measured table on this page: one Apple M1 Pro, 512- to 2048-square.", card(72, 12)),
-        "accel_tally" => ("Coverage declares what a backend *may* serve; the tally reports what *did*. Here every formula fell to the reference paths, because no feature is on.", card(72, 16)),
+        "accel_tally" => ("Coverage declares what a backend *may* serve; the tally reports what *did*. No hardware feature is on here, so the products ran on the reference path, and the crate's own vector kernel served the `tanh`.", card(72, 16)),
     ]
 }
 

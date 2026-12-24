@@ -176,7 +176,7 @@ pub const SECTIONS: &[Section] = &[
                         ),
                         (
                             "## Fast and exact",
-                            "{{figure plan_exact_fast | Three losses from one graph: the interpreter, an `Exact` plan, and a `Fast` plan. In a build with no backend all three agree bit for bit; the assertion between the first two holds in every build.}}",
+                            "{{figure plan_exact_fast | Three losses from one graph: the interpreter, an `Exact` plan, and a `Fast` plan. The first two are asserted equal in every build. The third computes its `tanh` with a vector kernel, within 2 ulp, and a hardware backend may reorder its sums; on particular values it can still land on the same bits.}}",
                         ),
                     ],
                 ),
