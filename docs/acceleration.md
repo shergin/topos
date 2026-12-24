@@ -273,21 +273,112 @@ of the time. `Plan::emit_rust` writes the plan as one Rust
 function over fixed-size arrays, which the compiler already
 building your crate compiles with the shapes as constants.
 
-The workflow is a checked-in generated file:
+The call names the function and its arguments:
 
-1. A small generator records the model, lowers an entry, and
-   writes `plan.emit_rust("name")` to a `.rs` file you commit.
-   Regenerating is an explicit step.
-2. The serving code `include!`s that file and packs the weights
-   once with `plan.sources(&parameters)`; it packs again only when
-   the weights change.
-3. Each request is one call: `name(&sources, &features)`.
+```rust
+let text = plan.emit_rust("signal", [(features, "features")])?;
+```
 
-A file left stale by a model change is caught rather than misread:
-the function states the plan's `Fingerprint`, and `Sources::of`
-panics at the first call if the block came from a plan of another
-structure. [`examples/emit_rust.rs`](../examples/emit_rust.rs) is
-the whole loop, and its stdout explains each step.
+Each pair is an input of the plan and the name its argument takes in
+the signature, in lower snake case. An input you do not name is
+called `input_N`, after its node number, and `[]` names none. The
+arguments come in the plan's order, whatever the order of the list.
+A name changes the signature and adds one line that binds it
+(`let input_0 = features;`); the rest of the body is the same text.
+
+There are two roads from there to a served function.
+
+**A checked-in file.** A small generator writes the text to a `.rs`
+file you commit, and the serving code `include!`s it. A model change
+shows up as a diff that can be reviewed, and regenerating is an
+explicit step. [`examples/emit_rust.rs`](../examples/emit_rust.rs)
+is the whole loop, and its stdout explains each step.
+
+**A build script.** `build.rs` records the model and writes the
+function into `OUT_DIR`, the directory Cargo gives a build script:
+
+```rust
+// In `build.rs`:
+#[allow(dead_code)]
+#[path = "src/model.rs"]
+mod model;
+
+fn main() {
+    let model = model::record();
+    model
+        .serving_plan()
+        .emit_rust_to_out_dir("score", [(model.features, "features")])
+        .expect("the model lowers to Rust");
+}
+```
+
+```rust
+// In `src/main.rs`:
+mod emitted {
+    topos::include_emitted!("score");
+}
+```
+
+Cargo runs the script again when a file of the package changes
+(unless the script narrows that with `rerun-if-changed`), so the
+function is never older than the model. The price is that the
+generated code lives under `target/` and not in git, so there is no
+diff to review. `src/model.rs` is compiled into both the script and
+the program: it can use `std`, `topos`, and crates also listed under
+`[build-dependencies]`, and nothing else of the crate. Lower the
+plan in that file too, as `serving_plan` does here, so that the
+posture is written in one place.
+
+[`examples/scorer/`](../examples/scorer/) is this road end to end
+(`cargo run --release -p topos-example-scorer`). It trains a
+`[16, 32, 16, 1]` tanh network, serves 1000 requests through the
+function under `Portable`, computes them again with `Plan::forward`,
+and asserts identical bits. It then asserts that a digest of all the
+scores equals a number pinned in its source. CI runs it on x86 Linux
+in the default build, and on Apple Silicon with the Apple backends
+compiled in, against that one number.
+
+On either road, the serving code packs the weights once with
+`plan.sources(&parameters)`, and again only when they change. Each
+request is then one call: `signal(&sources, &features)`.
+
+A checked-in file left stale by a change to the model's structure is
+caught rather than misread: the function states the plan's
+`Fingerprint`, and `Sources::of` panics at the first call if the
+block came from a plan of another structure. The fingerprint does
+not cover the posture or the argument names. A test that writes the
+text again and compares covers those too:
+
+```rust
+use std::env;
+use std::fs;
+
+#[path = "../src/model.rs"]
+mod model;
+
+#[test]
+fn the_emitted_function_is_current() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/signal.rs");
+    let model = model::record();
+    let text = model
+        .serving_plan()
+        .emit_rust("signal", [(model.features, "features")])
+        .expect("the model lowers to Rust");
+    if env::var_os("REGENERATE").is_some() {
+        fs::write(path, &text).expect("the file is writable");
+    }
+    let checked_in = fs::read_to_string(path).unwrap_or_default();
+    assert!(
+        checked_in == text,
+        "{path} is stale; rewrite it with `REGENERATE=1 cargo test`"
+    );
+}
+```
+
+A change that alters the signature, such as another input width, can
+stop the serving code from compiling before a test beside it runs.
+Keep the model and this test in a crate that does not include the
+generated file, and the test can always rewrite it.
 
 Same snapshot, `f32`, one sample per call, ReLU networks:
 

@@ -9,29 +9,28 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ### Added
 
-- `Plan::emit_rust(name)` writes a compiled plan as one Rust function
-  over fixed-size arrays, generic over the element type, to be
-  compiled into the caller's own crate. It takes the packed sources
-  and one array per input and returns the declared results. Layout
-  operations (broadcast, permute, narrow, reshape, sliding windows)
-  write no code, a chain of elementwise operations is one loop, a
-  matrix product is one call of the reference kernel (once per batch
-  position when batched), sums fold in the interpreter's order, and
-  the fused `log_softmax` and `logsumexp` are the interpreter's
-  formula. An embedding lookup (`Gather`, which picks rows of a
-  table by number, such as one row per token id) and its gradient
-  (`Scatter`) read their *selection*, the list of row numbers, as
-  plain indices and never as a one-hot matrix: a selection input
-  becomes an argument `&[usize; count]`, whose indices are checked
-  against the table's row count when the function runs; a recorded
-  constant's indices were checked when it was built and are not
-  checked again. No sum is reordered, so what the function computes
-  depends on the plan's posture: from an `Exact` plan it computes the
-  bits of `Network::forward`; from a `Portable` plan, every `exp` and
-  `tanh` uses the fast kernels below, and the function equals a run
-  of that plan bit for bit, in every build. There are two readings
-  and not three: a `Fast` plan writes the `Portable` function. A call
-  keeps every value on the stack.
+- `Plan::emit_rust(name, arguments)` writes a compiled plan as one Rust
+  function over fixed-size arrays, generic over the element type, to be
+  compiled into the caller's own crate. The function takes the packed
+  sources and one array per input and returns the declared results.
+  Layout operations (broadcast, permute, narrow, reshape, sliding
+  windows) write no code, a chain of elementwise operations is one loop,
+  a matrix product is one call of the reference kernel (once per batch
+  position when batched), sums fold in the interpreter's order, and the
+  fused `log_softmax` and `logsumexp` are the interpreter's formula. An
+  embedding lookup (`Gather`, which picks rows of a table by number,
+  such as one row per token id) and its gradient (`Scatter`) read their
+  *selection*, the list of row numbers, as plain indices and never as a
+  one-hot matrix: a selection input becomes an argument `&[usize;
+  count]`, whose indices are checked against the table's row count when
+  the function runs; a recorded constant's indices were checked when it
+  was built and are not checked again. No sum is reordered, so what the
+  function computes depends on the plan's posture: from an `Exact` plan
+  it computes the bits of `Network::forward`; from a `Portable` plan,
+  every `exp` and `tanh` uses the fast kernels below, and the function
+  equals a run of that plan bit for bit, in every build. There are two
+  readings and not three: a `Fast` plan writes the `Portable` function.
+  A call keeps every value on the stack.
   Every operation lowers, so a whole training step's loss and
   gradients emit for dense, convolutional, attention, and embedding
   models alike. Two unusual plans are refused with errors of their
@@ -44,6 +43,29 @@ The format is based on [Keep a Changelog], and this project adheres to
   those written from `Exact` plans are compared bitwise with the
   interpreter, and their `_portable` twins bitwise with a run of the
   `Portable` plan.
+- The `arguments` of `Plan::emit_rust` name the function's arguments:
+  a list of `(Symbol, &str)` pairs, each a scheduled input and the
+  name its argument takes in the signature, in lower snake case. An
+  input left out is called `input_N`, after its node number, and `[]`
+  names none. The order of the arguments is the schedule's and never
+  the list's. A name changes the signature and its documentation line
+  and adds one statement that binds it (`let input_0 = features;`);
+  the rest of the body is the same text whatever the names are. The
+  call panics on a symbol that is not an input the plan schedules, on
+  an input or a name given twice, and on a name that is not a
+  lower-case ASCII identifier or is reserved (a keyword, `_`,
+  `sources`, or the form `input_N`).
+- `Plan::emit_rust_to_out_dir(name, arguments)` writes the same text
+  to `<name>.rs` in `OUT_DIR`, the directory Cargo gives a build
+  script, and returns the file's path;
+  `topos::include_emitted!("name")` includes that file in the crate. A
+  function written this way is never older than the model, because
+  Cargo runs the script again when a file of the package changes
+  (unless the script narrows that with `rerun-if-changed`). In
+  exchange the generated code lives under `target/` and not in git.
+  Failures are an `OutDirError`: `Emit` when the plan does not lower,
+  `Unset` when `OUT_DIR` is not set, which means the caller is not a
+  build script, and `Write` when the file cannot be written.
 - `Plan::sources(&parameters)` packs every parameter and leaf an
   emitted function reads into one contiguous `Sources` block, in
   schedule order. A selection recorded as a constant (positions, for
@@ -76,6 +98,16 @@ The format is based on [Keep a Changelog], and this project adheres to
   `Network::forward`, and times the call against `Plan::forward`. On
   an M1 Pro, `f32`, one sample: about 205 ns and no allocations,
   against 2.3 us and 32 allocations.
+- `examples/scorer`, a workspace crate that serves a model through a
+  function its build script writes
+  (`cargo run --release -p topos-example-scorer`). It trains a
+  `[16, 32, 16, 1]` tanh network in exact arithmetic, serves 1000
+  requests through the function emitted under `Numerics::Portable`,
+  asserts that `Plan::forward` answers every one with identical bits,
+  and asserts that a 64-bit digest of the scores equals a constant
+  pinned in its source. CI runs it on x86 Linux in the default build
+  and on Apple Silicon with `accelerate`, `metal`, and `simd` compiled
+  in, against that one constant.
 - `Numerics::Portable`, a posture between `Exact` and `Fast`: the
   reference paths plus the crate's own vector `exp` and `tanh`, and no
   hardware backend. It promises the same bits in every build and on

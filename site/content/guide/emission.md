@@ -44,7 +44,25 @@ The weights do not appear in the text. `Plan::sources` packs them into one block
 
 The function follows the plan's numerics posture, the fidelity the plan demands of its kernels. From a plan lowered with `Numerics::Exact` it computes exactly the interpreter's bits. From a `Numerics::Portable` plan, every `exp` and `tanh` uses the crate's fast vector kernels inside the function's own loops: within 2 units in the last place of the exact result, and equal bit for bit to a run of that plan, in every build. A `Fast` plan writes the same function as a `Portable` one, because emitted code never calls a hardware backend. A model with neither `exp` nor `tanh`, like the one above, gets the interpreter's bits every time.
 
-The intended workflow is a checked-in generated file: a small generator writes the text to a `.rs` file you commit, and the serving code includes it. [`emit_rust.rs`](../../examples/#emit_rust) is that loop end to end, with the call timed against `Plan::forward`.
+You name the function, and its arguments if you like: `plan.emit_rust("signal", [(features, "features")])` calls the argument of the input `features` by that name in the signature. An input left out of the list is called `input_N`, after its node number, and `[]` names none. The names never change the order of the arguments, which is the plan's, or the arithmetic in the body.
+
+There are two roads from the text to a served function. The first is a checked-in file: a small generator writes the text to a `.rs` file you commit, and the serving code includes it. A model change shows up as a diff to review, and regenerating is an explicit step. [`emit_rust.rs`](../../examples/#emit_rust) is that loop end to end, with the call timed against `Plan::forward`.
+
+The second is a build script, a `build.rs` that Cargo runs before it compiles your crate. `Plan::emit_rust_to_out_dir` writes the function into the directory Cargo gives the script, and `include_emitted!` brings it into the program:
+
+```rust
+// In `build.rs`:
+let model = model::record();
+model
+    .serving_plan()
+    .emit_rust_to_out_dir("score", [(model.features, "features")])
+    .expect("the model lowers to Rust");
+
+// In `src/main.rs`:
+topos::include_emitted!("score");
+```
+
+Cargo runs the script again when a file of the package changes, so the function is never older than the model. The price is that the generated code lives under `target/` and not in git, with no diff to review. The model sits in one file that is compiled into both the script and the program. [`examples/scorer/`](https://github.com/shergin/topos/tree/master/examples/scorer) is a whole crate built this way: it trains a small network, serves 1000 requests through the function under `Portable`, replays them through the plan, and checks a digest of the answers against a number pinned in its source. CI runs it on x86 Linux and on Apple Silicon against that one number.
 
 Every operation lowers, so dense, convolutional, attention, and embedding models emit, and so do their losses with the recorded gradients. An embedding lookup, which picks rows of a table by number (one row per token id, say), takes those row numbers as a plain `&[usize; count]` argument rather than as a matrix, and the function checks each one against the table when it runs; row numbers recorded as a constant in the model were checked when they were built. Two unusual plans are refused with errors of their own: a lookup whose row numbers the model computes (`EmitError::SelectionSource`), and an input used both as row numbers and as an ordinary matrix (`EmitError::SelectionElements`). Every value lives on the stack, which suits small models; a large one can overflow it.
 

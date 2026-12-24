@@ -13,7 +13,7 @@ function you can build into your own program.
 - **Check it.** A plain, slow interpreter defines the right answer. Ask
   for `Exact` and every faster path must return the same bits.
   `Portable` and `Fast` say how far they may drift.
-- **Ship it.** `plan.emit_rust("score")` writes a small model as one
+- **Ship it.** `plan.emit_rust(...)` writes a small model as one
   function over fixed-size arrays: 205 ns a call and no allocations
   for a 32-64-32-1 network on an M1 Pro.
 
@@ -118,21 +118,45 @@ with the command to rerun it.
 
 A small model does not need a runtime. It can be a function.
 
-1. **Generate.** Write the text of `plan.emit_rust("signal")` to a
-   `.rs` file and commit it. Your model is now something you can
-   `git diff`, open in an editor, and step through in a debugger.
-2. **Pack.** `include!` the file, and pack the weights once with
-   `plan.sources(&parameters)`. Pack again when the weights change.
-3. **Call.** One call per request, with plain arrays in and out.
+There are two ways to get that function into your program.
 
-The generated signature, from
-[`examples/emit_rust/signal.rs`](examples/emit_rust/signal.rs), and
-the code that calls it:
+**Check it in.** Write the text of `plan.emit_rust(...)` to a `.rs`
+file, commit it, and `include!` it. A model change then shows up in
+`git diff`, where someone can review it. The cost is a step to
+remember: when the model changes, you regenerate the file.
+[`examples/emit_rust.rs`](examples/emit_rust.rs) works this way.
+
+**Let the build write it.** A build script writes the function again
+whenever your package changes, so it is never older than the model.
+The cost is that the generated code lives under `target/`, not in git,
+and there is no diff to review.
+[`examples/scorer/`](examples/scorer/) works this way:
+
+```rust,ignore
+// In `build.rs`:
+let model = model::record();
+model
+    .serving_plan()
+    .emit_rust_to_out_dir("score", [(model.features, "features")])
+    .expect("the model lowers to Rust");
+
+// In `src/main.rs`:
+topos::include_emitted!("score");
+```
+
+Here `model` is a file of your own, compiled into both the build
+script and the program, so the model is defined once.
+
+Either way, pack the weights once with `plan.sources(&parameters)`,
+and again when they change. Then make one call per request, with plain
+arrays in and out. This is the checked-in signature, from
+[`examples/emit_rust/signal.rs`](examples/emit_rust/signal.rs), where
+the caller chose the name `features`, and the code that calls it:
 
 ```rust,ignore
 pub fn signal<E: topos::Element + Copy>(
     sources: &topos::Sources<E>,
-    input_0: &[E; 32],
+    features: &[E; 32],
 ) -> [E; 1] {
 ```
 
@@ -217,9 +241,19 @@ What such a task needs is small, optimized CPU code, and that is what
 `emit_rust` writes: one function with the shapes as constants and
 every value on the stack. Nothing in the call can wait on an
 allocator, a driver, or a queue (very wide matrices are the one
-exception, [below](#what-it-is-not)). Emitted from an `Exact` plan, it
-returns the interpreter's bits, so a replay or a backtest reproduces
-the live decision exactly.
+exception, [below](#what-it-is-not)).
+
+A replay or a backtest reproduces the live decision exactly. Emitted
+from an `Exact` plan, the function returns the interpreter's bits.
+Emitted from a `Portable` plan, it runs `exp` and `tanh` on the fast
+kernels, and still returns the same bits in every build of one topos
+release and on every machine. For a 32-64-32-1 tanh network in `f32`
+on the M1 Pro, that is 980 ns a call under `Exact` and 350 ns under
+`Portable`. The [scorer example](examples/scorer/) checks this end to
+end: it trains a model, serves 1000 requests, replays them through the
+plan, and compares the answers with a checksum written in its source.
+CI runs it on x86 Linux and on Apple Silicon against that one
+checksum.
 
 **Learning how autodiff and an ML compiler work.** Every stage prints,
 so you can read what the chain rule did instead of taking it on faith.
@@ -305,6 +339,8 @@ says which one to pick.
 
 - [`walkthrough`](examples/walkthrough.rs) — one graph, every stage
 - [`emit_rust`](examples/emit_rust.rs) — a network as a Rust function
+- [`scorer/`](examples/scorer/) — train, serve from a build script, and
+  replay: `cargo run --release -p topos-example-scorer`
 - [`gradient_descent`](examples/gradient_descent.rs) — one spec, many states
 - [`makemore/`](examples/makemore/) — Karpathy's course, bigram to transformer
 - [`mnist/`](examples/mnist/) and [`cifar10/`](examples/cifar10/) — images
