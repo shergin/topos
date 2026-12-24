@@ -85,6 +85,15 @@ fn emitted_files<E: Literal>(name: &str, case: &Case<E>) -> Vec<(String, String)
     files
 }
 
+/// Returns `text`, written from a `Portable` plan, with its first line
+/// naming `Numerics::Exact` instead.
+fn headed_exact(text: &str) -> String {
+    let (header, body) = text.split_once('\n').expect("the text has a first line");
+    assert!(header.contains("`Numerics::Portable`"), "{header}");
+    let header = header.replace("`Numerics::Portable`", "`Numerics::Exact`");
+    format!("{header}\n{body}")
+}
+
 /// Returns `text` with every `fast` reading of a map spelled as the
 /// element's exact method.
 fn exact_spelling(text: &str) -> String {
@@ -166,7 +175,7 @@ fn emitted_text_is_independent_of_the_element() {
 }
 
 #[test]
-fn a_case_without_maps_reads_alike_in_both_readings() {
+fn a_case_without_maps_differs_only_in_the_posture_it_states() {
     for (name, case) in catalog::<f64>() {
         if has_maps(&case) {
             continue;
@@ -180,14 +189,15 @@ fn a_case_without_maps_reads_alike_in_both_readings() {
             .emit_rust(name)
             .expect("the portable plan emits");
         assert_eq!(
-            portable, exact,
-            "{name}: the posture changed a text without maps"
+            headed_exact(&portable),
+            exact,
+            "{name}: the posture changed more than the first line of a text without maps"
         );
     }
 }
 
 #[test]
-fn a_portable_text_is_the_exact_text_with_fast_maps() {
+fn a_portable_text_is_the_exact_text_with_its_header_and_fast_maps() {
     for (name, case) in catalog::<f64>() {
         if !has_maps(&case) {
             continue;
@@ -200,6 +210,7 @@ fn a_portable_text_is_the_exact_text_with_fast_maps() {
             .portable_plan()
             .emit_rust(name)
             .expect("the portable plan emits");
+        let portable = headed_exact(&portable);
         assert_ne!(
             portable, exact,
             "{name}: a case with maps reads alike in both readings"
@@ -211,7 +222,7 @@ fn a_portable_text_is_the_exact_text_with_fast_maps() {
         assert_eq!(
             exact_spelling(&portable),
             exact,
-            "{name}: the portable text differs from the exact one beyond its maps"
+            "{name}: the portable text differs from the exact one beyond its header and maps"
         );
     }
 }

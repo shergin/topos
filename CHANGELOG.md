@@ -56,7 +56,10 @@ The format is based on [Keep a Changelog], and this project adheres to
   of the plan's canonical text: the scheduled operations, their
   operands by rank, their shapes, and the declared results, with no
   payloads, origins, or element type. Two plans share it exactly when
-  a forward run of each computes the same function of its sources.
+  a forward run of each computes the same function of its sources
+  under one numerics posture. It is structural and leaves the posture
+  out: two plans of one entry lowered under different postures share
+  a fingerprint.
   An emitted function states the fingerprint it was written from, and
   `Sources::of` panics on a block packed from a plan of another
   structure, so a stale generated file fails at its first call
@@ -126,6 +129,14 @@ The format is based on [Keep a Changelog], and this project adheres to
   becomes `.lower(p)`. A bare `.lower()` must choose:
   `Numerics::Fast` keeps what that call computed before this change,
   and `Numerics::Exact` asks for the interpreter's bits.
+- A plan's text names its numerics posture. The summary line of
+  `Plan::describe`, and so the plan's notebook card, reads
+  `plan: forward, exact numerics; ...` (or `portable`, or `fast`)
+  where it read `plan: forward; ...`. A function written by
+  `Plan::emit_rust` states the posture it computes under on its first
+  line, beside the fingerprint: `Numerics::Exact`, or
+  `Numerics::Portable` for a `Portable` or a `Fast` plan. Regenerate
+  checked-in emitted files; only that line changes.
 - **`Fast` now changes results in the default build.** Under
   `Numerics::Fast`, every `exp` and `tanh` now runs on the fast
   kernels, and so does the `exp` inside `softmax`, `log_softmax`,

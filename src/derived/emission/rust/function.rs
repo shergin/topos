@@ -762,7 +762,10 @@ impl<E: Element> Plan<E> {
     /// The function states the plan's [`Fingerprint`](crate::Fingerprint)
     /// and reads its sources through [`Sources::of`](crate::Sources::of),
     /// so sources packed from a plan of another structure are refused
-    /// rather than misread. The output is the item alone, with paths
+    /// rather than misread. Its first line also names the posture it
+    /// computes under, `Exact` or `Portable`: the fingerprint is
+    /// structural, so the two together say what the function
+    /// computes. The output is the item alone, with paths
     /// spelled from `topos::`, so it can be written to a file of its
     /// own, included, or pasted; it carries `#[rustfmt::skip]` and
     /// allows the style lints, because its formatting is the
@@ -1123,7 +1126,9 @@ impl<E: Element> Plan<E> {
             text.push('\n');
         };
         put(&format!(
-            "/// Computes the plan `{fingerprint}`, as written by `Plan::emit_rust`."
+            "/// Computes the plan `{fingerprint}` under `Numerics::{}`, as written by \
+             `Plan::emit_rust`.",
+            emitter.reading.posture(),
         ));
         put("///");
         put("/// Emit it again instead of editing it.");

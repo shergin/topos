@@ -84,7 +84,7 @@ once, against the total if nothing were ever freed.
   24  MatMul         23, 20             [2, 2]       freed after 28
   27  Leaf                              [2, 2]       freed after 28
   28  Add            27, 24             [2, 2]       kept
-plan: forward; 25 of 29 nodes evaluated, 3 readable
+plan: forward, fast numerics; 25 of 29 nodes evaluated, 3 readable
 live volume: peak 15 elements at node 28, retain-all 56
 
 Not scheduled: nodes 21, 22, 25, 26. The rules also produced the gradient with

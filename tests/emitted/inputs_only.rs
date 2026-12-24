@@ -1,4 +1,4 @@
-/// Computes the plan `ab83d91e8d2fa94f`, as written by `Plan::emit_rust`.
+/// Computes the plan `ab83d91e8d2fa94f` under `Numerics::Exact`, as written by `Plan::emit_rust`.
 ///
 /// Emit it again instead of editing it.
 ///

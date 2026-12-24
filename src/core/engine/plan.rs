@@ -522,7 +522,8 @@ impl<E: Element> Plan<E> {
     }
 
     /// Renders the plan's decisions: one line per evaluated node with
-    /// its operation, shape, and liveness, then the summary — node and
+    /// its operation, shape, and liveness, then the summary — the
+    /// memory and numerics postures the plan was made under, node and
     /// readable counts, and the static live-volume story (in elements;
     /// constants and placeholders count as zero, so the figures are the
     /// plan's own accounting, not allocator truth). Engine-backward
@@ -576,9 +577,16 @@ impl<E: Element> Plan<E> {
             .expect("writing to a string cannot fail");
         }
         let mode = if self.backward { "retain" } else { "forward" };
+        // The posture is part of what a plan is, and no other line of
+        // the dump is certain to show it.
+        let numerics = match self.numerics {
+            Numerics::Exact => "exact",
+            Numerics::Portable => "portable",
+            Numerics::Fast => "fast",
+        };
         writeln!(
             lines,
-            "plan: {mode}; {evaluated} of {} nodes evaluated, {} readable",
+            "plan: {mode}, {numerics} numerics; {evaluated} of {} nodes evaluated, {} readable",
             self.len(),
             self.readable.iter().filter(|&&readable| readable).count(),
         )

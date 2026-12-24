@@ -226,10 +226,37 @@ fn describe_reports_the_liveness_story() {
 
     let plan = network.compile(Entry::roots([target]), Numerics::Fast);
     let description = plan.describe();
-    assert!(description.contains("plan: forward;"));
+    assert!(description.contains("plan: forward, fast numerics;"));
     assert!(description.contains("Tanh"));
     assert!(description.contains("kept"));
     assert!(description.contains("peak"));
+}
+
+#[test]
+fn describe_names_the_posture_and_nothing_else_differs() {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.leaf(Tensor::new([4], [1.0_f64, 2.0, 3.0, 4.0]));
+    let target = (x.tanh() * x).sum().symbol();
+    let network = tape.into_network();
+    let entry = Entry::roots([target]);
+
+    let dumps = [
+        (Numerics::Exact, "exact numerics"),
+        (Numerics::Portable, "portable numerics"),
+        (Numerics::Fast, "fast numerics"),
+    ]
+    .map(|(numerics, name)| {
+        let dump = network.compile(entry.clone(), numerics).describe();
+        let summary = dump
+            .lines()
+            .find(|line| line.starts_with("plan: "))
+            .expect("a dump has a summary line");
+        assert!(summary.contains(name), "{numerics:?}: {summary}");
+        assert_eq!(dump.matches(name).count(), 1, "{numerics:?}");
+        dump.replace(name, "numerics")
+    });
+    assert_eq!(dumps[0], dumps[1]);
+    assert_eq!(dumps[0], dumps[2]);
 }
 
 #[test]
@@ -432,7 +459,7 @@ fn describe_snapshots_the_fused_forward_plan() {
   27  Narrow         21  axis=4 start=3 len=1 [2, 2, 2, 2, 1] fused
   28  Maximum        26, 27             [2, 2, 2, 2, 1] fused
   29  Reshape        28  shape=[2, 2, 2, 2] [2, 2, 2, 2] kept
-plan: forward; 30 of 30 nodes evaluated, 1 readable
+plan: forward, fast numerics; 30 of 30 nodes evaluated, 1 readable
 fused 2 groups, 17 nodes replaced
 live volume: peak 192 elements at node 13, retain-all 552
 ";

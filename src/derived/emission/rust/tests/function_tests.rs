@@ -192,6 +192,36 @@ fn the_text_states_the_plan_fingerprint() {
     assert!(text.contains("    let sources = sources.of(topos::Fingerprint::new(0x"));
 }
 
+/// Returns `text`, written from a `Portable` or a `Fast` plan, with
+/// its first line naming `Numerics::Exact` instead.
+fn headed_exact(text: &str) -> String {
+    let (header, body) = text.split_once('\n').expect("the text has a first line");
+    assert!(header.contains("`Numerics::Portable`"), "{header}");
+    let header = header.replace("`Numerics::Portable`", "`Numerics::Exact`");
+    format!("{header}\n{body}")
+}
+
+#[test]
+fn the_first_line_names_the_posture_the_function_computes_under() {
+    // A `Fast` plan writes the portable function.
+    let tape: Tape<f64> = Tape::new();
+    let root = layered(&tape);
+    let network = tape.into_network();
+    for (numerics, stated) in [
+        (Numerics::Exact, "Exact"),
+        (Numerics::Portable, "Portable"),
+        (Numerics::Fast, "Portable"),
+    ] {
+        let plan = network.entry([root]).lower(numerics);
+        let expected = format!(
+            "/// Computes the plan `{}` under `Numerics::{stated}`, as written by \
+             `Plan::emit_rust`.",
+            plan.fingerprint()
+        );
+        assert_eq!(emitted(&plan).lines().next(), Some(expected.as_str()));
+    }
+}
+
 #[test]
 fn a_plan_with_only_inputs_discards_the_checked_sources() {
     let tape: Tape<f64> = Tape::new();
@@ -538,7 +568,7 @@ fn the_text_does_not_depend_on_backward() {
 }
 
 #[test]
-fn a_plan_without_maps_reads_the_same_under_every_posture() {
+fn a_plan_without_maps_differs_only_in_the_posture_it_states() {
     let tape: Tape<f64> = Tape::new();
     let x = tape.input(Tensor::new([2, 3], [0.0; 6]));
     let weights = tape.parameter(Tensor::new([3, 4], [0.0; 12]));
@@ -552,7 +582,7 @@ fn a_plan_without_maps_reads_the_same_under_every_posture() {
     let exact = emitted(&network.entry([root]).lower(Numerics::Exact));
     for numerics in [Numerics::Portable, Numerics::Fast] {
         let text = emitted(&network.entry([root]).lower(numerics));
-        assert_eq!(text, exact, "{numerics:?}");
+        assert_eq!(headed_exact(&text), exact, "{numerics:?}");
     }
     assert!(!exact.contains("fast("));
 }
@@ -575,7 +605,7 @@ fn exact_method(operation: MapOperation) -> (&'static str, &'static str) {
 }
 
 #[test]
-fn the_postures_differ_exactly_in_their_map_calls() {
+fn the_postures_differ_exactly_in_their_header_and_map_calls() {
     let tape: Tape<f64> = Tape::new();
     let x = tape.input(Tensor::new([2, 3], [0.0; 6]));
     let mapped = x.tanh().exp().ln() + x.sin() * x.cos() + x.sqrt() + x.log1p() - x.expm1();
@@ -599,7 +629,7 @@ fn the_postures_differ_exactly_in_their_map_calls() {
         MapOperation::Erf,
         MapOperation::ErfDerivative,
     ];
-    let mut translated = fast.clone();
+    let mut translated = headed_exact(&fast);
     for operation in operations {
         let (variant, method) = exact_method(operation);
         translated = translated.replace(

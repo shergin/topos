@@ -1,4 +1,4 @@
-/// Computes the plan `5cce197cb98f22be`, as written by `Plan::emit_rust`.
+/// Computes the plan `5cce197cb98f22be` under `Numerics::Portable`, as written by `Plan::emit_rust`.
 ///
 /// Emit it again instead of editing it.
 ///

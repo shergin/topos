@@ -1,4 +1,4 @@
-/// Computes the plan `1ba101ee50dd3aa0`, as written by `Plan::emit_rust`.
+/// Computes the plan `1ba101ee50dd3aa0` under `Numerics::Portable`, as written by `Plan::emit_rust`.
 ///
 /// Emit it again instead of editing it.
 ///

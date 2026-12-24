@@ -15,8 +15,9 @@ assert_impl_all!(Fingerprint: Send, Sync);
 const HEADER: &str = "topos plan 1";
 
 /// A structural fingerprint of a [`Plan`]: one number that two plans
-/// share exactly when a forward run of each computes the same
-/// function of its sources.
+/// share exactly when their schedules agree, so that a forward run
+/// of each computes the same function of its sources under one
+/// numerics posture.
 ///
 /// It is the hash of the plan's *canonical text*: one line per
 /// scheduled node, in schedule order, naming the operation with its
@@ -36,8 +37,13 @@ const HEADER: &str = "topos plan 1";
 ///   the same spec recorded over `f64` have one structure.
 ///
 /// The memory posture and the numerics posture are left out on
-/// purpose: neither changes what a forward run computes, only what it
-/// retains and which kernel may serve it.
+/// purpose, because neither changes the structure. The memory posture
+/// changes what a run retains. The numerics posture changes which
+/// kernel may serve a node, and so the bits of an `exp` or a `tanh`,
+/// but not what [`Sources`](crate::Sources) or any other reading of
+/// the structure depends on. A fingerprint and a posture together
+/// say what a function computes, which is why an emitted function
+/// states both.
 ///
 /// The text is hashed with 64-bit FNV-1a, written out here so the
 /// number depends on nothing but this file: it is the same on every

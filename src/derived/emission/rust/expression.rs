@@ -27,6 +27,16 @@ pub(super) enum Reading {
 }
 
 impl Reading {
+    /// Returns the name of the posture whose runs this reading
+    /// computes, as the emitted function states it beside the plan's
+    /// fingerprint.
+    pub(super) fn posture(self) -> &'static str {
+        match self {
+            Reading::Exact => "Exact",
+            Reading::Fast => "Portable",
+        }
+    }
+
     /// Renders the method call that applies `operation`, without its
     /// receiver.
     ///
