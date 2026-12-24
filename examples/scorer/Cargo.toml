@@ -1,0 +1,16 @@
+[package]
+name = "topos-example-scorer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+description = "Trains a small model, writes it out as a Rust function from a build script, and serves it"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+topos = { path = "../.." }
+
+# The build script compiles `src/model.rs` too, so whatever that file
+# uses is listed here as well.
+[build-dependencies]
+topos = { path = "../.." }

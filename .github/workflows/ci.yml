@@ -25,6 +25,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      # The scorer example is a crate of its own, so the line above
+      # does not reach it.
+      - run: cargo clippy -p topos-example-scorer --all-targets -- -D warnings
       - run: cargo test --lib --tests --examples
       # Named targets omit doctests, so they get their own run.
       - run: cargo test --doc
@@ -33,6 +36,11 @@ jobs:
       # decline paths and skip guards live, falling through to simd.
       - run: cargo test --lib --tests --examples --features cuda,simd
       - run: cargo test --doc --features cuda,simd
+      # Trains, serves, and replays a model against a digest pinned in
+      # its source. The macOS job runs it against the same digest with
+      # the Apple backends compiled in, so the pair checks that the
+      # served bits depend on neither the machine nor the features.
+      - run: cargo run --release -p topos-example-scorer
       # The Apple backend features compile to safe stubs off macOS;
       # this keeps the stubs honest.
       - run: cargo clippy --all-targets --all-features -- -D warnings
@@ -66,6 +74,8 @@ jobs:
       - run: cargo clippy --all-targets --features accelerate,metal,simd -- -D warnings
       - run: cargo test --lib --tests --examples --features accelerate,metal,simd
       - run: cargo test --doc --features accelerate,metal,simd
+      # The other half of the cross-machine digest check in `check`.
+      - run: cargo run --release -p topos-example-scorer --features topos/accelerate,topos/metal,topos/simd
 
   # Emission conformance runs for real: without a toolchain the
   # round-trip and execution tests pass vacuously, so this job

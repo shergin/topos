@@ -668,6 +668,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "topos-example-scorer"
+version = "0.1.0"
+dependencies = [
+ "topos",
+]
+
+[[package]]
 name = "topos-plates"
 version = "0.1.0"
 dependencies = [
