@@ -6,7 +6,7 @@ edition = "2024"
 # (stable since 1.88) are the newest language feature the crate uses,
 # and CI runs the default test gate on exactly this toolchain.
 rust-version = "1.88"
-description = "An autodiff compiler stack in Rust."
+description = "An embeddable autodiff compiler for static models in Rust."
 readme = "README.md"
 repository = "https://github.com/shergin/topos"
 homepage = "https://shergin.github.io/topos/"
