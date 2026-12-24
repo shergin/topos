@@ -22,7 +22,7 @@
 
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
-use topos::{Detach, Network, Node, Numerics, Recordable, Shape, Symbol, Tape, Tensor, Trace};
+use topos::{Detach, Network, Node, Recordable, Shape, Symbol, Tape, Tensor, Trace};
 
 /// A dual number over any recordable payload: the primal value and
 /// the tangent riding along. The chain rule is the arithmetic.
@@ -333,19 +333,17 @@ fn jvp_walk<R: Recordable>(
 /// the tangent at `read` for a `seed` planted at `wrt`.
 fn jvp_eager(network: &Network<f64>, wrt: Symbol, seed: &Tensor<f64>, read: Symbol) -> Tensor<f64> {
     let nodes: Vec<Node> = network.nodes().collect();
-    let duals = Numerics::exactly(|| {
-        jvp_walk(&nodes, |node| {
-            let primal = network
-                .payload(node.symbol())
-                .expect("sources hold payloads")
-                .clone();
-            let tangent = if node.symbol() == wrt {
-                seed.clone()
-            } else {
-                primal.zero_like()
-            };
-            Dual { primal, tangent }
-        })
+    let duals = jvp_walk(&nodes, |node| {
+        let primal = network
+            .payload(node.symbol())
+            .expect("sources hold payloads")
+            .clone();
+        let tangent = if node.symbol() == wrt {
+            seed.clone()
+        } else {
+            primal.zero_like()
+        };
+        Dual { primal, tangent }
     });
     duals[read.index()].tangent.clone()
 }
@@ -430,7 +428,7 @@ fn main() {
     let forward_slope = jvp_eager(&cubic, x, &direction, value);
     let run = cubic.forward(&cubic.parameters(), []);
     let gradients = run.backward(value);
-    let reverse_slope = Numerics::exactly(|| (gradients.of(x).clone() * direction.clone()).sum());
+    let reverse_slope = (gradients.of(x).clone() * direction.clone()).sum();
     assert_bitwise(&forward_slope, &reverse_slope, "slope against the gradient");
     println!(
         "forward slope equals <gradient, seed> bitwise: {}",

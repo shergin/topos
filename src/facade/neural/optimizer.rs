@@ -17,6 +17,14 @@ use crate::{Element, Parameters, Tensor};
 /// The learning rate is a per-step argument, not optimizer state:
 /// schedules stay caller-owned loop arithmetic, visible on the page
 /// like every other training decision.
+///
+/// The numerics posture is caller-owned too. A step is host-side
+/// tensor arithmetic outside any run, so it computes the reference
+/// bits, and no optimizer chooses otherwise. A caller that wants the
+/// backend chain to serve a step (the products of
+/// [`Muon`](super::Muon), a large square root in
+/// [`Adam`](super::Adam)) runs it inside
+/// [`Numerics::Fast.scope`](crate::Numerics::scope).
 pub trait Optimizer<E: Element> {
     /// Returns `parameters` stepped by `gradients` at `learning_rate`,
     /// updating this optimizer's own state.

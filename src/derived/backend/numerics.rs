@@ -28,8 +28,9 @@ use std::cell::Cell;
 /// result of one entry are comparable in one process. A plan has no
 /// default posture: the two would silently answer different numbers,
 /// so the caller states which one where the plan is made. A
-/// host-side payload call outside any run cannot take an argument;
-/// it runs under `Fast` unless [`Numerics::exactly`] scopes it. The
+/// host-side payload call outside any run cannot take an argument,
+/// so it computes the element's own arithmetic, the reference bits,
+/// unless a [`scope`](Numerics::scope) licenses the extent. The
 /// interpreter takes no posture at all:
 /// [`Network::forward`](crate::Network::forward) and
 /// [`BoundEntry::interpret`](crate::BoundEntry::interpret) are the
@@ -62,18 +63,46 @@ impl Numerics {
         CURRENT.with(Cell::get)
     }
 
-    /// Runs `body` with the `Exact` posture installed for the current
+    /// Runs `body` with this posture installed for the current
     /// thread, restoring the previous posture on return or panic.
     ///
-    /// It is the direct-call road to the reference bits: a payload
-    /// operation outside any run consults the ambient posture, so
-    /// `Numerics::exactly(|| a.matmul(&b))` compares a direct call
-    /// against the reference without compiling a plan. Runs keep
-    /// their own posture regardless: a plan's numerics, and the
-    /// interpreter's `Exact`, override the ambient one for the whole
-    /// run.
-    pub fn exactly<Output>(body: impl FnOnce() -> Output) -> Output {
-        let _scope = NumericsScope::enter(Numerics::Exact);
+    /// A tensor operation outside any run cannot take a posture, so
+    /// it computes the reference bits: that is what the expression
+    /// means, not a default. A scope licenses a marked extent to
+    /// depart from them. `Numerics::Fast.scope(|| optimizer.step(..))`
+    /// lets the backend chain serve the host-side arithmetic of a
+    /// training step, and `Numerics::Exact.scope(..)` pins the
+    /// reference inside such an extent. Runs keep their own posture
+    /// regardless: a plan's numerics, and the interpreter's `Exact`,
+    /// hold for the whole run and restore the caller's afterwards.
+    ///
+    /// The scope holds for the current thread only. A thread spawned
+    /// inside it starts at `Exact`, so a scope that fails to reach
+    /// some code costs speed and never correctness; a worker that
+    /// wants the license enters its own scope.
+    ///
+    /// # Parameters
+    /// - `body`: The extent the posture holds for.
+    ///
+    /// # Returns
+    /// The value `body` returns.
+    ///
+    /// # Examples
+    /// ```
+    /// use topos::{Numerics, Tensor};
+    ///
+    /// let values = Tensor::new([4], [0.0_f32, 0.5, 1.0, 1.5]);
+    /// // Outside a scope, a direct call computes the reference bits.
+    /// let reference = values.tanh();
+    /// // Inside one, the crate's vector kernel may serve the map,
+    /// // within two units in the last place of the reference.
+    /// let fast = Numerics::Fast.scope(|| values.tanh());
+    /// for (exact, served) in reference.iter().zip(fast.iter()) {
+    ///     assert!((exact - served).abs() <= 2.0 * f32::EPSILON);
+    /// }
+    /// ```
+    pub fn scope<Output>(self, body: impl FnOnce() -> Output) -> Output {
+        let _scope = NumericsScope::enter(self);
         body()
     }
 }
@@ -81,7 +110,9 @@ impl Numerics {
 thread_local! {
     /// The posture a tensor operation reads where it makes an offer;
     /// written only through [`NumericsScope`], so it always restores.
-    static CURRENT: Cell<Numerics> = const { Cell::new(Numerics::Fast) };
+    /// It starts at `Exact`: unmarked arithmetic is the reference,
+    /// and every thread a scope does not reach computes it.
+    static CURRENT: Cell<Numerics> = const { Cell::new(Numerics::Exact) };
 }
 
 /// Installs a posture for the enclosing scope; dropping restores the

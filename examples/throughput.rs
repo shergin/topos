@@ -70,11 +70,15 @@ fn main() {
     let right = initializer(&Shape::new([side, side]));
     let product_flops = 2.0 * (side as f64).powi(3);
     let rounds = if accelerated { 20 } else { 2 };
-    let started = Instant::now();
-    for _ in 0..rounds {
-        std::hint::black_box(left.matmul(&right));
-    }
-    let per_product = started.elapsed().as_secs_f64() / rounds as f64;
+    // A direct call computes the reference bits unless a scope says
+    // otherwise; this one lets the backend chain serve the product.
+    let per_product = Numerics::Fast.scope(|| {
+        let started = Instant::now();
+        for _ in 0..rounds {
+            std::hint::black_box(left.matmul(&right));
+        }
+        started.elapsed().as_secs_f64() / rounds as f64
+    });
     println!(
         "raw product {side} x {side}: {:.1} GFLOP/s",
         product_flops / per_product / 1e9

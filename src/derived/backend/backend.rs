@@ -131,7 +131,7 @@ impl Backend {
     ///
     /// It is the run-time half of dispatch made visible — coverage
     /// declares *may* and the tally reports what *did* — shaped like
-    /// [`Numerics::exactly`](super::Numerics::exactly): a scoped
+    /// [`Numerics::scope`](super::Numerics::scope): a scoped
     /// closure, not stored state, so any region tallies — a forward
     /// run, a `backward`, a direct payload call, a whole training
     /// step. The tally is per thread (work `body` hands to other

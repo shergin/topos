@@ -280,20 +280,20 @@ fn tensor_maps_route_contiguous_buffers_and_fall_back_on_views() {
         .map(|index| (index % 37) as f32 / 9.0 - 2.0)
         .collect();
     let tensor = Tensor::new([32, 64], elements.clone());
-    let mapped = tensor.tanh().to_vec();
+    let mapped = Numerics::Fast.scope(|| tensor.tanh()).to_vec();
     for (actual, element) in mapped.iter().zip(&elements) {
         let expected = element.tanh();
         assert!((actual - expected).abs() <= 4.0 * f32::EPSILON * (1.0 + expected.abs()));
     }
 
     // A transposed view is not contiguous and spans its whole buffer,
-    // so no buffer is offered: it maps element by element. Under the
-    // ambient `Fast` posture each element takes the vector rung's
-    // reading, not vForce's; inside `Numerics::exactly` it is
-    // bitwise-identical to libm, proving the fallback.
+    // so no buffer is offered: it maps element by element. Inside a
+    // `Fast` scope each element takes the vector rung's reading, not
+    // vForce's; outside any scope it is bitwise-identical to libm,
+    // proving the fallback.
     let transposed = tensor.transpose();
-    let through_map: Vec<u32> = transposed
-        .tanh()
+    let through_map: Vec<u32> = Numerics::Fast
+        .scope(|| transposed.tanh())
         .to_vec()
         .iter()
         .map(|element| element.to_bits())
@@ -305,14 +305,12 @@ fn tensor_maps_route_contiguous_buffers_and_fall_back_on_views() {
         .collect();
     assert_eq!(fast, through_map);
 
-    let through_map: Vec<u32> = Numerics::exactly(|| {
-        transposed
-            .tanh()
-            .to_vec()
-            .iter()
-            .map(|element| element.to_bits())
-            .collect()
-    });
+    let through_map: Vec<u32> = transposed
+        .tanh()
+        .to_vec()
+        .iter()
+        .map(|element| element.to_bits())
+        .collect();
     let scalar: Vec<u32> = transposed
         .to_vec()
         .iter()

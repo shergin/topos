@@ -2,8 +2,8 @@
 
 Hardware backends are opt-in cargo features; the crate's own
 vector kernels for `exp` and `tanh` are in every build. Turn a
-feature on and dispatch happens inside the payload: nothing to
-call, nothing to configure. Whatever a backend declines, the
+feature on and a `Fast` plan dispatches inside the payload: nothing
+to call, nothing to configure. Whatever a backend declines, the
 interpreter still runs. Features change speed, not which programs
 you can write.
 
@@ -11,9 +11,10 @@ The interpreter's bits stay the spec. A faster kernel that reorders
 float math or approximates a function is a labeled `Fast` run,
 never a silent effect of a feature flag. A plan has no default
 posture (the fidelity its runs demand of their kernels): you name
-one when you lower the entry. A `Fast` plan differs from the
-interpreter wherever a model takes an `exp` or a `tanh`; see
-[Fast and exact](#fast-and-exact).
+one when you lower the entry. Tensor arithmetic outside a run
+computes the interpreter's bits unless you put it in a `Fast`
+scope. A `Fast` plan differs from the interpreter wherever a model
+takes an `exp` or a `tanh`; see [Fast and exact](#fast-and-exact).
 
 The tables are a snapshot from one Apple M1 Pro. They show
 order-of-magnitude and which rung wins, not a promise for your
@@ -74,9 +75,9 @@ leads maps once buffers are large.
 toolkit does not fail the build. Copy-bound; not yet measured on
 NVIDIA hardware.
 
-Enabling a feature is the whole activation. Selection is per
-build and per task (size, precision, layout), never per call
-site. `f64` never reaches Metal.
+For a `Fast` plan, enabling a feature is the whole activation.
+Selection is per build and per task (size, precision, layout),
+never per call site. `f64` never reaches Metal.
 
 ## Measured
 
@@ -100,9 +101,9 @@ reproduces it.
 The default and `simd` maps are the crate's vector `tanh` under
 `Fast`, measured by `cargo bench --bench elementwise -- tanh` (2M
 elements); the scalar `libm` path, which `Exact` runs, measures
-0.14 Gelem/s on the same bench. The table used to quote 0.4 for
-it, from an 8M-element sweep that is not in the repository and that
-this bench does not reproduce.
+0.14 Gelem/s on the same bench, as its `tanh-exact` case. The table
+used to quote 0.4 for it, from an 8M-element sweep that is not in
+the repository and that this bench does not reproduce.
 
 The `simd` row is NEON on that M1; on x86 it is AVX-512 or AVX2
 and should be the same order. The naive strided loop is 0.4
@@ -144,8 +145,13 @@ binary never disagree.
 exact by construction: its bits are the same in every build, on
 every platform. `BoundEntry::interpret`, the same walk over one
 entry's results, is exact too, and takes no posture. A plan has no
-default: `lower` takes the posture as its argument. Direct tensor
-calls outside a run cannot take one, so they run under `Fast`.
+default: `lower` takes the posture as its argument. A direct tensor
+call outside a run (`a.matmul(&b)`, `x.tanh()`, an optimizer step)
+cannot take one, so it computes those same reference bits and
+engages no backend, whatever features are on.
+`Numerics::Fast.scope(|| ...)` marks an extent where the backends
+may serve direct calls.
+
 What `Fast` gives up is bit-identity with that oracle, in two
 ways. Hardware backends reassociate sums. And in every build, the
 default one included, `exp` and `tanh` (so also `softmax`, `log_softmax`,
@@ -153,8 +159,8 @@ default one included, `exp` and `tanh` (so also `softmax`, `log_softmax`,
 result within 2 ulp of `libm`'s. Every other operation in the
 default build still answers the interpreter's bits under `Fast`.
 `Exact` restores those bits in the same process — a labeled
-choice, not a feature flag — and `Numerics::exactly(|| ...)` does
-the same for direct tensor calls.
+choice, not a feature flag — and `Numerics::Exact.scope(|| ...)`
+does the same for direct calls inside a `Fast` scope.
 
 Measured on the same M1 Pro, against `libm` (all `f32` inputs
 checked exhaustively, `f64` sampled):
@@ -179,10 +185,21 @@ loop at SSE2.
 ```rust
 let exact = network.entry([loss]).lower(Numerics::Exact);
 let fast = network.entry([loss]).lower(Numerics::Fast);
+
+// An optimizer step is host-side arithmetic: the reference bits.
+let next = optimizer.step(&parameters, &gradients, &rate);
+// The same step, written to let the backends serve it.
+let next = Numerics::Fast.scope(|| optimizer.step(&parameters, &gradients, &rate));
 ```
 
+A run installs its own posture and gives the caller's back, so a
+scope around a run changes nothing in it. A scope holds for the
+current thread only: a thread spawned inside one starts at the
+reference, so forgetting a scope costs speed and never the bits.
+
 A dependency that enables `topos/accelerate` enables it for the
-whole binary. An `Exact` plan still computes interpreter bits.
+whole binary. An `Exact` plan, and a direct call outside a scope,
+still compute interpreter bits.
 An out-of-tree element type opts into a fast reading of its own
 by overriding `Elementary::fast`; the default is exact.
 

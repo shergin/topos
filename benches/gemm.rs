@@ -1,7 +1,8 @@
 //! Benchmarks of the dense matrix-multiplication path.
 //!
-//! Cases exercise the payload's `matmul` directly, without a network,
-//! so the numbers isolate the kernel: square products at growing
+//! Cases exercise the payload's `matmul` directly, without a network
+//! and inside a `Fast` scope, so the numbers isolate the kernel the
+//! build serves: square products at growing
 //! sizes for both element types, a transposed right operand (the
 //! backward pass's most common view), and the makemore-sized
 //! rectangle as the workload reality check. Throughput is reported
@@ -12,7 +13,7 @@ use std::time::Duration;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 
-use topos::Tensor;
+use topos::{Numerics, Tensor};
 
 /// Builds a `[rows, columns]` tensor with a deterministic, cheap fill.
 fn filled_f64(rows: usize, columns: usize, seed: u64) -> Tensor<f64> {
@@ -34,7 +35,14 @@ fn filled_f32(rows: usize, columns: usize, seed: u64) -> Tensor<f32> {
     Tensor::new([rows, columns], elements)
 }
 
+/// Runs every case inside a `Fast` scope: a direct product computes on
+/// the reference path otherwise, whatever the build compiled in. The
+/// scope is entered once, outside every timed closure.
 fn gemm(criterion: &mut Criterion) {
+    Numerics::Fast.scope(|| products(criterion));
+}
+
+fn products(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("gemm");
     group.sample_size(10);
     group.warm_up_time(Duration::from_millis(300));

@@ -44,8 +44,10 @@ It is what a spec is for once the plan leaves the crate.
 
 `Network::forward` and `interpret` always use
 `Numerics::Exact`. A plan has no default posture: the
-caller names one in `lower`. A plan matches the interpreter bit
-for bit wherever only exact kernels serve. When
+caller names one in `lower`. Tensor arithmetic outside a
+run computes the same reference bits, unless the caller
+puts it in a `Numerics::Fast.scope`. A plan matches the
+interpreter bit for bit wherever only exact kernels serve. When
 `TOPOS_STABLEHLO_VALIDATOR` / `TOPOS_STABLEHLO_EVALUATOR`
 point at a toolchain, emitted modules are parsed and
 checked against the plan. The language-model example

@@ -19,7 +19,7 @@ fn dense(len: usize, seed: u64) -> Vec<f64> {
 fn a_tallied_product_lands_in_one_row() {
     let left = Tensor::new([256, 256], dense(256 * 256, 1));
     let right = Tensor::new([256, 256], dense(256 * 256, 2));
-    let (_, services) = Backend::tallied(|| left.matmul(&right));
+    let (_, services) = Backend::tallied(|| Numerics::Fast.scope(|| left.matmul(&right)));
 
     assert_eq!(services.len(), 1);
     let row = services[0];
@@ -40,7 +40,7 @@ fn a_tallied_product_lands_in_one_row() {
 fn exact_scopes_fall_to_the_reference_row() {
     let payload = Tensor::new([64, 64], dense(64 * 64, 3));
     let (_, services) = Backend::tallied(|| {
-        Numerics::exactly(|| {
+        Numerics::Exact.scope(|| {
             let _ = payload.tanh();
             let _ = payload.tanh();
         })
@@ -59,8 +59,7 @@ fn exact_scopes_fall_to_the_reference_row() {
 #[test]
 fn nested_tallies_capture_innermost() {
     let payload = Tensor::new([64, 64], dense(64 * 64, 4));
-    let ((_, inner), outer) =
-        Backend::tallied(|| Backend::tallied(|| Numerics::exactly(|| payload.sqrt())));
+    let ((_, inner), outer) = Backend::tallied(|| Backend::tallied(|| payload.sqrt()));
 
     assert_eq!(inner.len(), 1);
     assert!(

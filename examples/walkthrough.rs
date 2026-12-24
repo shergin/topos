@@ -213,29 +213,26 @@ fn main() {
     banner("6. the spec is executable");
     // The printed lines are an instruction list, and walking them is
     // the interpreter: sources take their stored payloads, computed
-    // nodes express their opcode over operands computed earlier. The
-    // walk runs under the exact posture, as the whole-spec oracle
-    // does by construction.
-    let values = Numerics::exactly(|| {
-        let mut values: Vec<Tensor<f32>> = Vec::new();
-        for node in network.nodes() {
-            let value = if node.is_source() {
-                network
-                    .payload(node.symbol())
-                    .expect("sources hold payloads")
-                    .clone()
-            } else {
-                let operands: Vec<&Tensor<f32>> = node
-                    .operands()
-                    .iter()
-                    .map(|symbol| &values[symbol.index()])
-                    .collect();
-                node.opcode().express(&operands)
-            };
-            values.push(value);
-        }
-        values
-    });
+    // nodes express their opcode over operands computed earlier.
+    // Tensor calls outside a run compute the reference bits, as the
+    // whole-spec oracle does by construction.
+    let mut values: Vec<Tensor<f32>> = Vec::new();
+    for node in network.nodes() {
+        let value = if node.is_source() {
+            network
+                .payload(node.symbol())
+                .expect("sources hold payloads")
+                .clone()
+        } else {
+            let operands: Vec<&Tensor<f32>> = node
+                .operands()
+                .iter()
+                .map(|symbol| &values[symbol.index()])
+                .collect();
+            node.opcode().express(&operands)
+        };
+        values.push(value);
+    }
     assert!(bits_equal(oracle.of(loss), &values[loss.index()]));
     println!(
         "Walking all {} lines by hand, outside the crate, reproduces the interpreter's",

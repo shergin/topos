@@ -186,7 +186,8 @@ computes `exp` and `tanh` with vector kernels within 2 ulp of the
 reference. `Exact` is interpreter bits, in every build. A labeled
 choice, not a feature flag: the caller states it in `lower` or
 `compile`, and a plan has no default. Direct tensor calls outside
-a run use `Fast` unless `Numerics::exactly` scopes them.
+a run compute the reference bits unless they are inside
+`Numerics::Fast.scope`.
 
 See [Acceleration](acceleration.md).
 

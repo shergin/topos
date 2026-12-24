@@ -169,8 +169,8 @@ impl Element for Audited {}
 
 fn main() {
     // The differential test every in-crate element passes: the hook's
-    // product must be bit-identical to the built-in slice path. The
-    // `Exact` posture pins the built-in path to the reference bits, so
+    // product must be bit-identical to the built-in slice path. A
+    // direct call outside any scope computes the reference bits, so
     // the comparison is against the oracle, not a backend.
     let elements: Vec<f64> = (0..64)
         .map(|at| ((at * 7 % 23) as f64 - 11.0) / 4.0)
@@ -193,7 +193,7 @@ fn main() {
         [16, 4],
         elements.iter().map(|&e| e * 0.5).collect::<Vec<_>>(),
     );
-    let oracle = Numerics::exactly(|| left.matmul(&right));
+    let oracle = left.matmul(&right);
 
     let bits: Vec<u64> = product.to_vec().iter().map(|e| e.0.to_bits()).collect();
     let oracle_bits: Vec<u64> = oracle.to_vec().iter().map(|e| e.to_bits()).collect();

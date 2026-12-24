@@ -746,9 +746,15 @@ fn map_of_a_broadcast_view_keeps_the_view() {
     assert!(negated.as_slice().is_none());
     assert_eq!(negated.to_vec(), [-1.0, -2.0, -3.0].repeat(4));
 
-    let exponentials = spread.exp();
-    assert!(exponentials.as_slice().is_none());
-    assert_eq!(exponentials.to_vec(), row.exp().to_vec().repeat(4));
+    // Under `Fast` a kernel serves the window; under `Exact` the
+    // scalar walk does. Both keep the view.
+    for numerics in [Numerics::Exact, Numerics::Fast] {
+        numerics.scope(|| {
+            let exponentials = spread.exp();
+            assert!(exponentials.as_slice().is_none());
+            assert_eq!(exponentials.to_vec(), row.exp().to_vec().repeat(4));
+        });
+    }
 }
 
 #[test]
@@ -1496,10 +1502,10 @@ fn bits_f64(element: f64) -> u64 {
 }
 
 #[test]
-fn exp_and_tanh_take_the_fast_reading_under_the_ambient_posture() {
+fn exp_and_tanh_take_the_fast_reading_inside_a_fast_scope() {
     for operation in [MapOperation::Exp, MapOperation::Tanh] {
         let operand = operand_f32();
-        let mapped = apply(&operand, operation);
+        let mapped = Numerics::Fast.scope(|| apply(&operand, operation));
         let mut differs = false;
         for (output, input) in mapped.iter().zip(operand.iter()) {
             assert_eq!(output.to_bits(), input.fast(operation).to_bits());
@@ -1511,7 +1517,7 @@ fn exp_and_tanh_take_the_fast_reading_under_the_ambient_posture() {
         );
 
         let operand = operand_f64();
-        let mapped = apply(&operand, operation);
+        let mapped = Numerics::Fast.scope(|| apply(&operand, operation));
         let mut differs = false;
         for (output, input) in mapped.iter().zip(operand.iter()) {
             assert_eq!(output.to_bits(), input.fast(operation).to_bits());
@@ -1525,19 +1531,17 @@ fn exp_and_tanh_take_the_fast_reading_under_the_ambient_posture() {
 }
 
 #[test]
-fn exp_and_tanh_answer_the_reference_bits_inside_exactly() {
-    Numerics::exactly(|| {
-        for operation in [MapOperation::Exp, MapOperation::Tanh] {
-            let operand = operand_f32();
-            for (output, input) in apply(&operand, operation).iter().zip(operand.iter()) {
-                assert_eq!(output.to_bits(), exact(input, operation).to_bits());
-            }
-            let operand = operand_f64();
-            for (output, input) in apply(&operand, operation).iter().zip(operand.iter()) {
-                assert_eq!(output.to_bits(), exact(input, operation).to_bits());
-            }
+fn exp_and_tanh_answer_the_reference_bits_outside_any_scope() {
+    for operation in [MapOperation::Exp, MapOperation::Tanh] {
+        let operand = operand_f32();
+        for (output, input) in apply(&operand, operation).iter().zip(operand.iter()) {
+            assert_eq!(output.to_bits(), exact(input, operation).to_bits());
         }
-    });
+        let operand = operand_f64();
+        for (output, input) in apply(&operand, operation).iter().zip(operand.iter()) {
+            assert_eq!(output.to_bits(), exact(input, operation).to_bits());
+        }
+    }
 }
 
 #[test]
@@ -1547,24 +1551,24 @@ fn every_storage_maps_to_the_same_bits_under_each_posture() {
     let constant_f32 = f32::from_bits(DIFFERING_F32[2]);
     let constant_f64 = f64::from_bits(DIFFERING_F64[2]);
     for operation in [MapOperation::Exp, MapOperation::Tanh] {
-        assert_every_storage_reads(
-            &operand_f32(),
-            constant_f32,
-            operation,
-            bits_f32,
-            |element, operation| element.fast(operation),
-        );
-        assert_every_storage_reads(
-            &operand_f64(),
-            constant_f64,
-            operation,
-            bits_f64,
-            |element, operation| element.fast(operation),
-        );
-        Numerics::exactly(|| {
-            assert_every_storage_reads(&operand_f32(), constant_f32, operation, bits_f32, exact);
-            assert_every_storage_reads(&operand_f64(), constant_f64, operation, bits_f64, exact);
+        Numerics::Fast.scope(|| {
+            assert_every_storage_reads(
+                &operand_f32(),
+                constant_f32,
+                operation,
+                bits_f32,
+                |element, operation| element.fast(operation),
+            );
+            assert_every_storage_reads(
+                &operand_f64(),
+                constant_f64,
+                operation,
+                bits_f64,
+                |element, operation| element.fast(operation),
+            );
         });
+        assert_every_storage_reads(&operand_f32(), constant_f32, operation, bits_f32, exact);
+        assert_every_storage_reads(&operand_f64(), constant_f64, operation, bits_f64, exact);
     }
 }
 
@@ -1582,17 +1586,33 @@ fn operations_without_a_kernel_are_the_same_under_both_postures() {
     ];
     for operation in operations {
         for (storage, tensor) in storages(&operand_f32(), 0.75) {
-            let fast = bit_patterns(&apply(&tensor, operation), bits_f32);
-            let exactly = Numerics::exactly(|| bit_patterns(&apply(&tensor, operation), bits_f32));
-            assert_eq!(fast, exactly, "f32 {operation:?} of the {storage} storage");
+            let fast = Numerics::Fast.scope(|| apply(&tensor, operation));
+            let fast = bit_patterns(&fast, bits_f32);
+            let reference = bit_patterns(&apply(&tensor, operation), bits_f32);
+            assert_eq!(
+                fast, reference,
+                "f32 {operation:?} of the {storage} storage"
+            );
         }
-        assert_every_storage_reads(&operand_f32(), 0.75, operation, bits_f32, exact);
+        for numerics in [Numerics::Exact, Numerics::Fast] {
+            numerics.scope(|| {
+                assert_every_storage_reads(&operand_f32(), 0.75, operation, bits_f32, exact);
+            });
+        }
         for (storage, tensor) in storages(&operand_f64(), 0.75) {
-            let fast = bit_patterns(&apply(&tensor, operation), bits_f64);
-            let exactly = Numerics::exactly(|| bit_patterns(&apply(&tensor, operation), bits_f64));
-            assert_eq!(fast, exactly, "f64 {operation:?} of the {storage} storage");
+            let fast = Numerics::Fast.scope(|| apply(&tensor, operation));
+            let fast = bit_patterns(&fast, bits_f64);
+            let reference = bit_patterns(&apply(&tensor, operation), bits_f64);
+            assert_eq!(
+                fast, reference,
+                "f64 {operation:?} of the {storage} storage"
+            );
         }
-        assert_every_storage_reads(&operand_f64(), 0.75, operation, bits_f64, exact);
+        for numerics in [Numerics::Exact, Numerics::Fast] {
+            numerics.scope(|| {
+                assert_every_storage_reads(&operand_f64(), 0.75, operation, bits_f64, exact);
+            });
+        }
     }
 }
 
@@ -1635,10 +1655,9 @@ fn assert_within_envelope(fast: &Tensor<f64>, exact: &Tensor<f64>, epsilon: f64,
 #[test]
 fn log_softmax_and_logsumexp_take_the_posture_of_their_exponential() {
     let operand = operand_f32();
-    let fast_softmax = operand.log_softmax(1);
-    let fast_total = operand.logsumexp(1);
-    let (exact_softmax, exact_total) =
-        Numerics::exactly(|| (operand.log_softmax(1), operand.logsumexp(1)));
+    let (fast_softmax, fast_total) =
+        Numerics::Fast.scope(|| (operand.log_softmax(1), operand.logsumexp(1)));
+    let (exact_softmax, exact_total) = (operand.log_softmax(1), operand.logsumexp(1));
     let fast_exp = |element: f32| element.fast(MapOperation::Exp);
     let exact_exp = |element: f32| Elementary::exp(&element);
     assert_eq!(
@@ -1649,16 +1668,14 @@ fn log_softmax_and_logsumexp_take_the_posture_of_their_exponential() {
         bit_patterns(&fast_total, bits_f32),
         bit_patterns(&spelled_logsumexp(&operand, fast_exp), bits_f32)
     );
-    Numerics::exactly(|| {
-        assert_eq!(
-            bit_patterns(&exact_softmax, bits_f32),
-            bit_patterns(&spelled_log_softmax(&operand, exact_exp), bits_f32)
-        );
-        assert_eq!(
-            bit_patterns(&exact_total, bits_f32),
-            bit_patterns(&spelled_logsumexp(&operand, exact_exp), bits_f32)
-        );
-    });
+    assert_eq!(
+        bit_patterns(&exact_softmax, bits_f32),
+        bit_patterns(&spelled_log_softmax(&operand, exact_exp), bits_f32)
+    );
+    assert_eq!(
+        bit_patterns(&exact_total, bits_f32),
+        bit_patterns(&spelled_logsumexp(&operand, exact_exp), bits_f32)
+    );
     let widen = |tensor: &Tensor<f32>| tensor.convert::<f64>();
     let epsilon = f32::EPSILON as f64;
     assert_within_envelope(
@@ -1675,10 +1692,9 @@ fn log_softmax_and_logsumexp_take_the_posture_of_their_exponential() {
     );
 
     let operand = operand_f64();
-    let fast_softmax = operand.log_softmax(1);
-    let fast_total = operand.logsumexp(1);
-    let (exact_softmax, exact_total) =
-        Numerics::exactly(|| (operand.log_softmax(1), operand.logsumexp(1)));
+    let (fast_softmax, fast_total) =
+        Numerics::Fast.scope(|| (operand.log_softmax(1), operand.logsumexp(1)));
+    let (exact_softmax, exact_total) = (operand.log_softmax(1), operand.logsumexp(1));
     let fast_exp = |element: f64| element.fast(MapOperation::Exp);
     let exact_exp = |element: f64| Elementary::exp(&element);
     assert_eq!(
@@ -1689,16 +1705,14 @@ fn log_softmax_and_logsumexp_take_the_posture_of_their_exponential() {
         bit_patterns(&fast_total, bits_f64),
         bit_patterns(&spelled_logsumexp(&operand, fast_exp), bits_f64)
     );
-    Numerics::exactly(|| {
-        assert_eq!(
-            bit_patterns(&exact_softmax, bits_f64),
-            bit_patterns(&spelled_log_softmax(&operand, exact_exp), bits_f64)
-        );
-        assert_eq!(
-            bit_patterns(&exact_total, bits_f64),
-            bit_patterns(&spelled_logsumexp(&operand, exact_exp), bits_f64)
-        );
-    });
+    assert_eq!(
+        bit_patterns(&exact_softmax, bits_f64),
+        bit_patterns(&spelled_log_softmax(&operand, exact_exp), bits_f64)
+    );
+    assert_eq!(
+        bit_patterns(&exact_total, bits_f64),
+        bit_patterns(&spelled_logsumexp(&operand, exact_exp), bits_f64)
+    );
     assert_within_envelope(
         &fast_softmax,
         &exact_softmax,

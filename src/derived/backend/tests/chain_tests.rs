@@ -148,7 +148,7 @@ fn small_dense() -> Tensor<f32> {
 #[test]
 fn the_fast_posture_serves_a_small_map_on_the_vector_rung() {
     let operand = small_dense();
-    let (_, services) = Backend::tallied(|| operand.tanh());
+    let (_, services) = Backend::tallied(|| Numerics::Fast.scope(|| operand.tanh()));
     assert_eq!(
         services,
         vec![Service {
@@ -163,7 +163,7 @@ fn the_fast_posture_serves_a_small_map_on_the_vector_rung() {
 #[test]
 fn the_exact_posture_computes_a_small_map_on_the_reference_path() {
     let operand = small_dense();
-    let (_, services) = Backend::tallied(|| Numerics::exactly(|| operand.tanh()));
+    let (_, services) = Backend::tallied(|| operand.tanh());
     assert_eq!(
         services,
         vec![Service {
@@ -190,13 +190,13 @@ fn the_offer_follows_its_argument_and_not_the_thread() {
     // that consulted the thread would answer the other way.
     let elements = [0.5_f32; 48];
     let task = MapTask::new(MapOperation::Tanh, &elements);
-    Numerics::exactly(|| {
-        assert_eq!(Numerics::current(), Numerics::Exact);
-        let mapped = offered(&task, Numerics::Fast).expect("the vector rung serves `tanh`");
-        assert_eq!(mapped.len(), elements.len());
-        assert!(admitted(Backend::Vector, Formula::Map, Numerics::Fast));
+    assert_eq!(Numerics::current(), Numerics::Exact);
+    let mapped = offered(&task, Numerics::Fast).expect("the vector rung serves `tanh`");
+    assert_eq!(mapped.len(), elements.len());
+    assert!(admitted(Backend::Vector, Formula::Map, Numerics::Fast));
+    Numerics::Fast.scope(|| {
+        assert_eq!(Numerics::current(), Numerics::Fast);
+        assert_eq!(offered(&task, Numerics::Exact), None);
+        assert!(!admitted(Backend::Vector, Formula::Map, Numerics::Exact));
     });
-    assert_eq!(Numerics::current(), Numerics::Fast);
-    assert_eq!(offered(&task, Numerics::Exact), None);
-    assert!(!admitted(Backend::Vector, Formula::Map, Numerics::Exact));
 }

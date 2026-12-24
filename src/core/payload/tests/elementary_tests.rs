@@ -394,28 +394,29 @@ fn a_direct_call_tells_the_hooks_the_posture_of_the_thread() {
             &Tensor::filled([1], Recorder(1.0e-5)),
         );
     };
+    // Outside any scope the thread is at `Exact`.
     let (_, offers) = recorded(operate);
-    assert_told(&offers, &formulas, Numerics::Fast);
-    let (_, offers) = recorded(|| Numerics::exactly(operate));
     assert_told(&offers, &formulas, Numerics::Exact);
+    let (_, offers) = recorded(|| Numerics::Fast.scope(operate));
+    assert_told(&offers, &formulas, Numerics::Fast);
 }
 
 #[test]
 fn the_interpreter_tells_the_hooks_exact_in_both_directions() {
-    // The thread's own posture is `Fast` throughout, so `Exact` can
-    // only come from the runs.
+    // Every run sits inside a `Fast` scope, so `Exact` can only come
+    // from the runs.
     let (network, loss) = recorder_network();
     let parameters = network.parameters();
 
-    let (run, offers) = recorded(|| network.forward(&parameters, []));
+    let (run, offers) = recorded(|| Numerics::Fast.scope(|| network.forward(&parameters, [])));
     assert_told(&offers, &PRODUCT_AND_MAP, Numerics::Exact);
-    let (_, offers) = recorded(|| run.backward(loss));
+    let (_, offers) = recorded(|| Numerics::Fast.scope(|| run.backward(loss)));
     assert_told(&offers, &PRODUCT_AND_MAP, Numerics::Exact);
 
     let entry = network.entry([loss]);
-    let (run, offers) = recorded(|| entry.interpret(&parameters, []));
+    let (run, offers) = recorded(|| Numerics::Fast.scope(|| entry.interpret(&parameters, [])));
     assert_told(&offers, &PRODUCT_AND_MAP, Numerics::Exact);
-    let (_, offers) = recorded(|| run.backward(loss));
+    let (_, offers) = recorded(|| Numerics::Fast.scope(|| run.backward(loss)));
     assert_told(&offers, &PRODUCT_AND_MAP, Numerics::Exact);
 }
 
@@ -425,18 +426,20 @@ fn a_plan_tells_the_hooks_its_own_posture_in_both_directions() {
     let parameters = network.parameters();
     let entry = network.entry([loss]).backward();
 
+    // A `Fast` scope around the `Exact` plan, so that `Exact` can only
+    // come from the plan.
     let exact = entry.lower(Numerics::Exact);
-    let (run, offers) = recorded(|| exact.forward(&parameters, []));
+    let (run, offers) = recorded(|| Numerics::Fast.scope(|| exact.forward(&parameters, [])));
     assert_told(&offers, &PRODUCT_AND_MAP, Numerics::Exact);
-    let (_, offers) = recorded(|| run.backward(loss));
+    let (_, offers) = recorded(|| Numerics::Fast.scope(|| run.backward(loss)));
     assert_told(&offers, &PRODUCT_AND_MAP, Numerics::Exact);
 
-    // An `Exact` thread around the `Fast` plan, so that `Fast` can
-    // only come from the plan.
+    // The thread around the `Fast` plan is at `Exact`, so that `Fast`
+    // can only come from the plan.
     let fast = entry.lower(Numerics::Fast);
-    let (run, offers) = recorded(|| Numerics::exactly(|| fast.forward(&parameters, [])));
+    let (run, offers) = recorded(|| fast.forward(&parameters, []));
     assert_told(&offers, &PRODUCT_AND_MAP, Numerics::Fast);
-    let (_, offers) = recorded(|| Numerics::exactly(|| run.backward(loss)));
+    let (_, offers) = recorded(|| run.backward(loss));
     assert_told(&offers, &PRODUCT_AND_MAP, Numerics::Fast);
 }
 
@@ -463,9 +466,14 @@ fn a_fused_batch_norm_tells_the_hook_the_posture_of_the_plan() {
             .iter()
             .any(|backend| backend.compiled())
     });
-    for numerics in [Numerics::Exact, Numerics::Fast] {
+    // Each plan runs inside a scope of the opposite posture, so what
+    // the hook is told can only come from the plan.
+    for (numerics, opposite) in [
+        (Numerics::Exact, Numerics::Fast),
+        (Numerics::Fast, Numerics::Exact),
+    ] {
         let plan = network.entry([output]).lower(numerics);
-        let (_, offers) = recorded(|| plan.forward(&parameters, []));
+        let (_, offers) = recorded(|| opposite.scope(|| plan.forward(&parameters, [])));
         assert_eq!(plan.describe().contains("fused 1 groups"), fuses);
         let formula = if fuses {
             Formula::BatchNormTraining

@@ -168,21 +168,18 @@ fn reference<Element: Differentiable>(
 /// Asserts that the product of the given operands equals the
 /// logical-order reference bit for bit.
 ///
-/// The product is taken inside `Numerics::exactly`: these tests pin
-/// the reference kernel's bits, and under the ambient `Fast` posture a
-/// compiled hardware backend would serve any product above its
-/// threshold and answer its own rounding instead.
+/// The product is a direct call outside any scope, so it computes the
+/// reference kernel's bits in every build, whatever its size.
 fn assert_matches_reference_f64(left: &Tensor<f64>, right: &Tensor<f64>) {
-    let product = Numerics::exactly(|| left.matmul(right));
+    let product = left.matmul(right);
     let expected: Vec<u64> = reference(left, right).iter().map(|e| e.to_bits()).collect();
     let actual: Vec<u64> = product.to_vec().iter().map(|e| e.to_bits()).collect();
     assert_eq!(actual, expected);
 }
 
-/// The `f32` twin of [`assert_matches_reference_f64`], exact for the
-/// same reason.
+/// The `f32` twin of [`assert_matches_reference_f64`].
 fn assert_matches_reference_f32(left: &Tensor<f32>, right: &Tensor<f32>) {
-    let product = Numerics::exactly(|| left.matmul(right));
+    let product = left.matmul(right);
     let expected: Vec<u32> = reference(left, right).iter().map(|e| e.to_bits()).collect();
     let actual: Vec<u32> = product.to_vec().iter().map(|e| e.to_bits()).collect();
     assert_eq!(actual, expected);
@@ -275,8 +272,7 @@ fn negative_zero_terms_keep_their_sign() {
     // accumulator would answer `+0.0`.
     let left = Tensor::new([1, 2], [-0.0_f64, 0.0]);
     let right = Tensor::new([2, 1], [0.0_f64, -0.0]);
-    // Exact for the reason `assert_matches_reference_f64` gives.
-    let product = Numerics::exactly(|| left.matmul(&right));
+    let product = left.matmul(&right);
     assert_eq!(product.to_vec()[0].to_bits(), (-0.0_f64).to_bits());
     assert_matches_reference_f64(&left, &right);
 }

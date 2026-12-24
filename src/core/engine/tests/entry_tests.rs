@@ -75,8 +75,8 @@ fn a_detached_entry_survives_a_reopen() {
 
 #[test]
 fn interpret_answers_the_oracle_bits_and_consults_no_backend() {
-    // The interpreter takes no posture and must stay exact, although
-    // the ambient posture here is `Fast`. The product and the maps are
+    // The interpreter takes no posture and must stay exact even
+    // inside a `Fast` scope. The product and the maps are
     // above the CPU backends' size thresholds, and the vector
     // kernels serve at any size, so a posture leaking into
     // `interpret` shows up both in the bits and in the tally.
@@ -103,7 +103,9 @@ fn interpret_answers_the_oracle_bits_and_consults_no_backend() {
     let parameters = network.parameters();
 
     let oracle = network.forward(&parameters, []);
-    let (run, services) = Backend::tallied(|| network.entry(results).interpret(&parameters, []));
+    let (run, services) = Backend::tallied(|| {
+        Numerics::Fast.scope(|| network.entry(results).interpret(&parameters, []))
+    });
 
     for symbol in results {
         let bits = |tensor: &Tensor<f32>| -> Vec<u32> {

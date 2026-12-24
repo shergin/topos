@@ -116,12 +116,28 @@ The format is based on [Keep a Changelog], and this project adheres to
   computes slightly different numbers than 0.13.2 did, by at most
   2 ulp per operation, in every build including the default one; a
   model that uses none of them is unchanged. Training trajectories,
-  losses, and printed digits can move accordingly. A plan changes
-  only where the caller writes `Fast`: `lower(Numerics::Exact)`
-  computes the interpreter's bits. Direct tensor calls outside a run
-  still default to `Fast`, so they do change; wrap them in
-  `Numerics::exactly(|| ...)` to get the previous bits.
-  `Network::forward` is always exact and is unchanged.
+  losses, and printed digits can move accordingly. Nothing changes
+  unless the caller writes `Fast`, at `lower` or `compile` or in a
+  `Numerics::Fast.scope`: an `Exact` plan, `Network::forward`, and a
+  direct tensor call outside any scope compute the interpreter's
+  bits.
+- **Breaking**: `Numerics::exactly(|| ...)` is replaced by
+  `Numerics::scope`, and a direct tensor call outside a run
+  (`a.matmul(&b)`, `x.tanh()`, an optimizer step) now computes the
+  reference bits and engages no backend, unless it is inside
+  `Numerics::Fast.scope(|| ...)`. Such calls used to run under `Fast`.
+  In the default build a direct `exp` or `tanh` answers the bits
+  0.13.2 computed. With a backend feature on, a direct call no longer
+  engages the backend unless scoped, and that includes a host-side
+  optimizer step: the matrix products of `Muon`, a large `sqrt` in
+  `Adam`. Such code still compiles and runs slower, so check the
+  callers. Runs are unaffected: a plan and the interpreter
+  install their own posture and restore the caller's. A scope holds
+  for the current thread only and does not reach a thread spawned
+  inside it. To migrate, `Numerics::exactly(|| x)` becomes `x`, or
+  `Numerics::Exact.scope(|| x)` inside a `Fast` scope; code that wants
+  the old speed wraps the arithmetic in `Numerics::Fast.scope(|| ...)`,
+  in each thread that does it.
 - **Breaking**: `BoundEntry::interpret` always computes the reference
   bits, as `Network::forward` does, and consults no backend. It no
   longer follows a posture named on the entry; only plans take one.

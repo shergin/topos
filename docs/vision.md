@@ -96,8 +96,8 @@ the core owns.
    reference paths, so its bits are the same in every build, on
    every platform. Every plan, backend, and emitted module must
    reproduce those bits under the exact posture; a compiled
-   backend serves only under the fast posture, which the caller
-   states when making a plan. Seeded runs replay exactly; anything
+   backend serves only under the fast posture a plan or a scope
+   declares. Seeded runs replay exactly; anything
    that reorders float math is that labeled option, never a silent
    one.
 4. **Composition is the default.** A fused or native form buys

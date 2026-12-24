@@ -8,7 +8,7 @@
 //! scan written against `Opcode::vjp` reproduces the engine scan's
 //! bits. These are the welds the forward-mode example builds on.
 
-use topos::{Detach, Network, Node, Numerics, Opcode, Symbol, Tape, Tensor, Trace};
+use topos::{Detach, Network, Node, Opcode, Symbol, Tape, Tensor, Trace};
 
 /// A small mixed spec: matmul, tanh, the log-domain primitive, an
 /// elementwise square, and a full reduction.
@@ -75,10 +75,10 @@ fn replay_over_tensors_is_the_interpreter() {
     let (network, _) = fixture();
     let parameters = network.parameters();
     let run = network.forward(&parameters, []);
-    // The whole-spec road is exact by construction; the replay's
-    // tensor calls consult the ambient posture, so the walk enters
-    // the same one.
-    let values = Numerics::exactly(|| replayed(&network));
+    // Both roads compute the reference bits: the whole-spec run by
+    // construction, and the replay because its tensor calls run
+    // outside any scope.
+    let values = replayed(&network);
     for node in network.nodes() {
         assert_bitwise(
             run.of(node.symbol()),
@@ -129,40 +129,37 @@ fn a_public_reverse_scan_matches_the_engine() {
     let engine = run.backward(loss);
 
     let nodes: Vec<Node> = network.nodes().collect();
-    let (values, cotangents) = Numerics::exactly(|| {
-        let values = replayed(&network);
-        // The scan mirrors the engine's deliberately: the one-seed,
-        // the `Some`-cotangent ancestor propagation, the zero-seeded
-        // accumulation in reverse allocation order.
-        let mut cotangents: Vec<Option<Tensor<f64>>> = vec![None; values.len()];
-        cotangents[loss.index()] = Some(values[loss.index()].one_like());
-        for index in (0..values.len()).rev() {
-            let Some(seed) = cotangents[index].clone() else {
-                continue;
-            };
-            let node = &nodes[index];
-            if node.is_source() {
-                continue;
-            }
-            let operands: Vec<&Tensor<f64>> = node
-                .operands()
-                .iter()
-                .map(|symbol| &values[symbol.index()])
-                .collect();
-            let recovered = node.opcode().vjp(&operands, &values[index], &seed);
-            for (symbol, cotangent) in node.operands().iter().zip(recovered) {
-                if let Some(contribution) = cotangent {
-                    let slot = symbol.index();
-                    let seeded = match cotangents[slot].take() {
-                        Some(existing) => existing,
-                        None => values[slot].zero_like(),
-                    };
-                    cotangents[slot] = Some(seeded + contribution);
-                }
+    let values = replayed(&network);
+    // The scan mirrors the engine's deliberately: the one-seed,
+    // the `Some`-cotangent ancestor propagation, the zero-seeded
+    // accumulation in reverse allocation order.
+    let mut cotangents: Vec<Option<Tensor<f64>>> = vec![None; values.len()];
+    cotangents[loss.index()] = Some(values[loss.index()].one_like());
+    for index in (0..values.len()).rev() {
+        let Some(seed) = cotangents[index].clone() else {
+            continue;
+        };
+        let node = &nodes[index];
+        if node.is_source() {
+            continue;
+        }
+        let operands: Vec<&Tensor<f64>> = node
+            .operands()
+            .iter()
+            .map(|symbol| &values[symbol.index()])
+            .collect();
+        let recovered = node.opcode().vjp(&operands, &values[index], &seed);
+        for (symbol, cotangent) in node.operands().iter().zip(recovered) {
+            if let Some(contribution) = cotangent {
+                let slot = symbol.index();
+                let seeded = match cotangents[slot].take() {
+                    Some(existing) => existing,
+                    None => values[slot].zero_like(),
+                };
+                cotangents[slot] = Some(seeded + contribution);
             }
         }
-        (values, cotangents)
-    });
+    }
 
     for node in &nodes {
         let slot = node.symbol().index();

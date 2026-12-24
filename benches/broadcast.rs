@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 
-use topos::{Shape, Tensor};
+use topos::{Numerics, Shape, Tensor};
 
 /// Builds a `[len]` tensor with a deterministic, cheap fill.
 fn filled(len: usize, seed: u64) -> Tensor<f32> {
@@ -23,7 +23,14 @@ fn filled(len: usize, seed: u64) -> Tensor<f32> {
     Tensor::new([len], elements)
 }
 
+/// Runs every case inside a `Fast` scope, so that the map case times
+/// the kernel the build serves and not the scalar reference. The scope
+/// is entered once, outside every timed closure.
 fn broadcast(criterion: &mut Criterion) {
+    Numerics::Fast.scope(|| spreads(criterion));
+}
+
+fn spreads(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("broadcast");
     group.sample_size(20);
     group.warm_up_time(Duration::from_millis(300));
