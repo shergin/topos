@@ -4,10 +4,13 @@ interpreter and prints its results.
 
 Tier-1 conformance for `Plan::emit_stablehlo`: the reference
 interpreter is the StableHLO specification's executable semantics, so
-agreement here is semantic conformance, not just syntax. Any Python
-with `jax` installed serves, through its bundled bindings. Point the
-`TOPOS_STABLEHLO_EVALUATOR` environment variable at this script to
-enable the execution test in the suite:
+agreement here is semantic conformance, not just syntax. The
+interpreter executes StableHLO operations only, so operations from
+CHLO, the client dialect emission uses for `erf`, are first legalized
+to StableHLO by the pass the StableHLO project ships for that. Any
+Python with `jax` installed serves, through its bundled bindings.
+Point the `TOPOS_STABLEHLO_EVALUATOR` environment variable at this
+script to enable the execution test in the suite:
 
     TOPOS_STABLEHLO_EVALUATOR="python3 tools/eval-stablehlo.py" cargo test
 
@@ -29,6 +32,7 @@ import sys
 from jax._src.interpreters.mlir import make_ir_context
 from jaxlib.mlir.dialects import stablehlo
 from jaxlib.mlir.ir import Attribute, DenseFPElementsAttr, Module, ShapedType
+from jaxlib.mlir.passmanager import PassManager
 
 
 def bits_of(value, element):
@@ -133,8 +137,15 @@ with open(sys.argv[2]) as source:
         tensor_type = "x".join([str(extent) for extent in dimensions] + [element])
         argument_texts.append(f"dense<{nested(values, dimensions)}> : tensor<{tensor_type}>")
 
+# The pass is unknown to the pipeline parser until it is registered.
+stablehlo.register_stablehlo_passes()
+
 with make_ir_context():
     module = Module.parse(module_text)
+    # The pass is defined on functions, so the pipeline nests it.
+    PassManager.parse(
+        "builtin.module(func.func(chlo-legalize-to-stablehlo))"
+    ).run(module.operation)
     results = stablehlo.eval_module(
         module, [Attribute.parse(text) for text in argument_texts]
     )
