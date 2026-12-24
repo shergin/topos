@@ -1,0 +1,24 @@
+[package]
+name = "topos-example-gpt2-emitted"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+description = "Compiles GPT-2's decode step into the program as a Rust function and times it against the interpreted plan"
+license = "MIT OR Apache-2.0"
+
+[features]
+accelerate = ["topos/accelerate"]
+simd = ["topos/simd"]
+
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.151"
+topos = { path = "../.." }
+
+# The build script compiles the model files too, so whatever they use
+# is listed here as well.
+[build-dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.151"
+topos = { path = "../.." }

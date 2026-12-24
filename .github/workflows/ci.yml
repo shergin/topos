@@ -28,6 +28,7 @@ jobs:
       # The scorer example is a crate of its own, so the line above
       # does not reach it.
       - run: cargo clippy -p topos-example-scorer --all-targets -- -D warnings
+      - run: cargo clippy -p topos-example-gpt2-emitted --all-targets -- -D warnings
       - run: cargo test --lib --tests --examples
       # Named targets omit doctests, so they get their own run.
       - run: cargo test --doc

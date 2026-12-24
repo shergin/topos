@@ -668,6 +668,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "topos-example-gpt2-emitted"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "topos",
+]
+
+[[package]]
 name = "topos-example-scorer"
 version = "0.1.0"
 dependencies = [

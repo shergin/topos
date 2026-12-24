@@ -422,6 +422,24 @@ sample per call, in the default build:
 | `Exact` | 2.9 µs | 980 ns |
 | `Portable`, which `Fast` equals in this build | 2.3 µs | 350 ns |
 
+A large model runs too, if it is emitted in pieces.
+[`examples/gpt2-emitted/`](../examples/gpt2-emitted/) compiles
+GPT-2 (124M) into the program: its twelve blocks have one structure,
+hence one fingerprint, so one emitted `block` function serves all
+twelve, each with its own `Sources`. The crate builds in seconds; the
+whole step written as a single function was still compiling after four
+minutes. Generating 60 tokens on the same M1 Pro, `f32`, decode step
+only:
+
+| engine | tokens/s |
+|---|---|
+| `Plan::forward`, `Portable` | 25 |
+| emitted functions, the same bits | 32 |
+| `Plan::forward`, `Fast` with `accelerate` | 60 |
+
+At this size the matrix products decide, so a backend wins: emitted
+code never calls one.
+
 Limits today:
 
 - Every operation lowers: dense, convolutional, attention, and
@@ -432,11 +450,11 @@ Limits today:
   plans are refused: a lookup whose row numbers the model computes
   (`EmitError::SelectionSource`), and an input used both as row
   numbers and as an ordinary matrix (`EmitError::SelectionElements`).
-  Only the dense case above has been timed.
 - Every value lives in an array on the stack. A call uses at most
   the summed volume of the plan's scheduled values, and less where
   a chain fuses or a layout operation writes nothing. That suits
-  small models; a large one can overflow the stack.
+  small models; a large one can overflow the stack, and is better
+  emitted in pieces, as above.
 - A matrix product whose right operand has rows wider than 4 KiB
   (more than 1024 `f32` columns) streams through one heap-allocated
   row, so such a call is not allocation-free.

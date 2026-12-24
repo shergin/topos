@@ -35,7 +35,7 @@ exclude = ["topos.png", "site/"]
 # The scorer example is a member too, because it needs a build script of
 # its own: `cargo run --release -p topos-example-scorer`.
 [workspace]
-members = ["examples/scorer", "site", "site/plates", "site/wasm"]
+members = ["examples/gpt2-emitted", "examples/scorer", "site", "site/plates", "site/wasm"]
 # Keep the default build/test/lint set to topos alone; a member is built
 # with `-p`.
 default-members = ["."]

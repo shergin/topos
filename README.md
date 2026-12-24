@@ -334,6 +334,9 @@ says which one to pick.
 
 - [`walkthrough`](examples/walkthrough.rs) — one graph, every stage
 - [`emit_rust`](examples/emit_rust.rs) — a network as a Rust function
+- [`gpt2-emitted/`](examples/gpt2-emitted/) — GPT-2 compiled into the
+  program as plain Rust, timed against the interpreted plan:
+  `cargo run --release -p topos-example-gpt2-emitted`
 - [`scorer/`](examples/scorer/) — train, serve from a build script, and
   replay: `cargo run --release -p topos-example-scorer`
 - [`gradient_descent`](examples/gradient_descent.rs) — one spec, many states
