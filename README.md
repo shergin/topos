@@ -329,10 +329,6 @@ forbids `unsafe` in it. The opt-in features `accelerate`, `simd`,
 programs you can write; [`docs/acceleration.md`](docs/acceleration.md)
 says which one to pick.
 
-`emit_rust` and the fast `exp` and `tanh` are newer than the published
-0.13.2. Until the next release, get them with
-`cargo add topos --git https://github.com/shergin/topos`.
-
 ## Examples
 
 [`examples/`](examples/) runs from a scalar chain to a transformer:
