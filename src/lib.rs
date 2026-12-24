@@ -153,6 +153,13 @@
 //! let sources = plan.sources(&network.parameters());
 //! assert_eq!(sources.fingerprint(), plan.fingerprint());
 //! ```
+//!
+//! The text reaches the serving crate by one of two roads. A
+//! generator writes it to a file that is checked in, reviewed, and
+//! included. Or a build script writes it on every build with
+//! [`Plan::emit_rust_to_out_dir`] and the crate includes it with
+//! [`include_emitted!`], so the function can never be older than the
+//! model.
 // The default build forbids `unsafe` outright. A backend feature
 // drops `forbid` but keeps the crate-wide `deny`, so `unsafe`
 // outside a scope-allowed backend module stays a compile error.
@@ -196,7 +203,7 @@ pub use backend::{
     Backend, BackendUnavailable, Coverage, Dispatch, Fidelity, Formula, MapTask, Numerics,
     Precision, Service,
 };
-pub use emission::{EmitError, Emittable, Sources};
+pub use emission::{EmitError, Emittable, OutDirError, Sources};
 pub use engine::{BoundEntry, Entry, Fingerprint, PatternKind, PatternMatch, Plan, Run};
 pub use graph::{
     Adjoints, Detach, Field, Gradients, Network, Node, Opcode, Parameters, Symbol, Tape, Trace,
@@ -241,7 +248,7 @@ pub mod compiler {
         Adjoints, Backend, BackendUnavailable, BatchNormTask, Bf16, BoundEntry, Coverage, Detach,
         Differentiable, Dispatch, Element, Elementary, EmitError, Emittable, Entry, Fidelity,
         Fingerprint, Formula, GemmTask, MapOperation, MapTask, Network, Node, Normalized, Numerics,
-        Opcode, Parameters, PatternKind, PatternMatch, Plan, Precision, Recordable, Run, Service,
-        Shape, Sources, Symbol, Tape, Tensor, Trace,
+        Opcode, OutDirError, Parameters, PatternKind, PatternMatch, Plan, Precision, Recordable,
+        Run, Service, Shape, Sources, Symbol, Tape, Tensor, Trace,
     };
 }

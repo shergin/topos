@@ -26,4 +26,4 @@ mod rust;
 
 pub use builder::Emittable;
 pub use lower::EmitError;
-pub use rust::Sources;
+pub use rust::{OutDirError, Sources};

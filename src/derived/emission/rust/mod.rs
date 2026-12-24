@@ -26,11 +26,22 @@
 //! parameters and leaves packed into one block, stamped with the
 //! plan's [`Fingerprint`](crate::Fingerprint) so that a function and
 //! a block from different plans refuse each other.
+//!
+//! The text reaches the crate that serves it by one of two roads. It
+//! is written to a file that is checked in and included, where a
+//! change of the model shows up as a diff. Or a build script writes
+//! it on every build with
+//! [`Plan::emit_rust_to_out_dir`](crate::Plan::emit_rust_to_out_dir)
+//! and the crate includes it with
+//! [`include_emitted!`](crate::include_emitted), so the function
+//! cannot be older than the model.
 
 mod expression;
 mod function;
+mod out_dir;
 mod readings;
 mod sources;
 mod view;
 
+pub use out_dir::OutDirError;
 pub use sources::Sources;

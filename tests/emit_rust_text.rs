@@ -13,8 +13,9 @@ mod cases;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
-use topos::{EmitError, MapOperation, Network, Numerics, Opcode, Plan, Symbol, Tape};
+use topos::{EmitError, MapOperation, Network, Numerics, Opcode, OutDirError, Plan, Symbol, Tape};
 
 use cases::{Case, Literal};
 
@@ -402,4 +403,47 @@ fn an_input_read_as_a_selection_and_for_its_elements_is_refused() {
 fn a_function_name_must_be_an_identifier() {
     let case = cases::scalars::<f64>();
     let _ = case.exact_plan().emit_rust("not an identifier", []);
+}
+
+#[test]
+fn a_plan_that_does_not_lower_is_refused_before_out_dir_is_read() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(cases::ramp::<f64>(&[4, 3], 1, 4.0));
+    let selection = tape.leaf(cases::selection::<f64>(&[3, 0, 2], 4));
+    let gathered = table.gather(selection.narrow(0, 1, 2)).symbol();
+    let network = tape.into_network();
+    let error = network
+        .entry([gathered])
+        .lower(Numerics::Fast)
+        .emit_rust_to_out_dir("refused", [])
+        .expect_err("the plan has a shape Rust emission refuses");
+    assert!(
+        matches!(error, OutDirError::Emit(EmitError::SelectionSource { .. })),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn writing_outside_a_build_script_is_refused() {
+    // Cargo sets `OUT_DIR` for a test only when its package has a
+    // build script, and this one has none. When the shell that started
+    // Cargo exports one anyway, the test runs again without it in a
+    // process of its own, since this process shares its environment
+    // with other tests.
+    if env::var_os("OUT_DIR").is_some() {
+        let executable = env::current_exe().expect("the test knows its executable");
+        let status = Command::new(executable)
+            .args(["--exact", "writing_outside_a_build_script_is_refused"])
+            .env_remove("OUT_DIR")
+            .status()
+            .expect("the test executable runs");
+        assert!(status.success());
+        return;
+    }
+    let case = cases::scalars::<f64>();
+    let error = case
+        .exact_plan()
+        .emit_rust_to_out_dir("scalars", [])
+        .expect_err("`OUT_DIR` is not set for this test");
+    assert!(matches!(error, OutDirError::Unset), "{error:?}");
 }
