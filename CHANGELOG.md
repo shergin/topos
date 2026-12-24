@@ -7,6 +7,27 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-24
+
+### Changed
+
+- The README opens with the crate's description, "An embeddable
+  autodiff compiler for static models in Rust.", the sentence the
+  crate's `description` already carried, and keeps "It shows its
+  work" as the line under it. The site's front page follows.
+
+### Fixed
+
+- `tools/eval-stablehlo.py`, the script that runs an emitted module
+  through the StableHLO reference interpreter, now legalizes CHLO
+  operations to StableHLO first, with the StableHLO project's own
+  `chlo-legalize-to-stablehlo` pass. Emission writes `erf` as
+  `chlo.erf`, which that interpreter does not execute, so the module
+  holding a `gelu` had failed the execution test, the one
+  `TOPOS_STABLEHLO_EVALUATOR` turns on, since `erf` was added. The
+  emitted text is unchanged. A consumer that accepts core StableHLO
+  only needs the same pass.
+
 ## [0.14.0] - 2026-12-24
 
 ### Added
@@ -1737,7 +1758,8 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 [Keep a Changelog]: https://keepachangelog.com/en/1.1.0/
 [Semantic Versioning]: https://semver.org/spec/v2.0.0.html
-[Unreleased]: https://github.com/shergin/topos/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/shergin/topos/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/shergin/topos/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/shergin/topos/compare/v0.13.2...v0.14.0
 [0.13.2]: https://github.com/shergin/topos/compare/v0.13.1...v0.13.2
 [0.13.1]: https://github.com/shergin/topos/compare/v0.13.0...v0.13.1
