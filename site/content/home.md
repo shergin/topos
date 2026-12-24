@@ -4,9 +4,9 @@
 
 <div class="hero-text">
 
-<h1>The ML compiler that shows its work.</h1>
+<h1>An embeddable autodiff compiler for static models in Rust.</h1>
 
-<p class="lede">Topos is an embeddable autodiff compiler for static models in Rust. You write a model once, with its shapes fixed; topos runs it, differentiates it, and trains it, and every stage prints. A plain, slow interpreter defines the right answer, and you name how far a faster plan may depart from it. When the model is finished, it can be written out as an ordinary Rust function in your own program.</p>
+<p class="lede">It shows its work. You write a model once, with its shapes fixed; topos runs it, differentiates it, and trains it, and every stage prints. A plain, slow interpreter defines the right answer, and you name how far a faster plan may depart from it. When the model is finished, it can be written out as an ordinary Rust function in your own program.</p>
 
 ```sh
 cargo add topos

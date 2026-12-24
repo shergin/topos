@@ -1,12 +1,11 @@
 # topos
 
-**The ML compiler that shows its work.**
+**An embeddable autodiff compiler for static models in Rust.**
 
-Topos is an embeddable autodiff compiler for static models in Rust.
-You write a model once, with its shapes fixed. Topos runs it,
-differentiates it, and trains it, and prints every stage on the way.
-When you are done, it writes the model out as an ordinary Rust
-function you can build into your own program.
+It shows its work. You write a model once, with its shapes fixed.
+Topos runs it, differentiates it, and trains it, and prints every
+stage on the way. When you are done, it writes the model out as an
+ordinary Rust function you can build into your own program.
 
 - **Read it.** The model, its gradient, and the schedule each print as
   a numbered list you can follow line by line.
