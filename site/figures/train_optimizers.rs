@@ -1,7 +1,7 @@
 {
     use malevich::{Line, Plot};
     use topos::{
-        Activation, Adam, Mlp, Module, Muon, NewtonSchulz, Optimizer, Sgd, Shape, Tape, Tensor, init,
+        Activation, Adam, Mlp, Module, Muon, NewtonSchulz, Numerics, Optimizer, Sgd, Shape, Tape, Tensor, init,
     };
 
     // A tanh MLP fit to sin x over 48 samples, recorded once.
@@ -14,7 +14,7 @@
     let adjoints = tape.differentiate(loss, mlp.parameters());
     let loss = loss.symbol();
     let network = tape.into_network();
-    let plan = network.entry(adjoints.roots()).lower();
+    let plan = network.entry(adjoints.roots()).lower(Numerics::Fast);
 
     // The loop owns the state and the learning rate; the optimizer is
     // the strategy it hands the gradients to.

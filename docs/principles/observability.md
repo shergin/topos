@@ -21,7 +21,7 @@ A sealed spec is a compilation unit. It may export several
 functions that share weights — train and sample, full context and
 decode. Each export is a declared reading: the results that must
 be computed, the extra interiors the caller will also read, and
-the postures (memory, numerics) its plan runs under.
+the memory posture its plan runs under.
 
 Say it once. Every executor honors that keep-set. The interpreter
 is the oracle over the ancestor closure; a plan is a derived
@@ -71,9 +71,10 @@ why several entries can share one frozen architecture.
 
 ## Spelled today
 
-`Entry` is the declared reading: roots, observes, memory posture,
-numerics. `BoundEntry::interpret` and `BoundEntry::lower` are the
-two executors. `Run::of` panics outside the mask.
+`Entry` is the declared reading: roots, observes, memory posture.
+`BoundEntry::interpret` and `BoundEntry::lower` are the two
+executors; `lower` takes the numerics posture as its argument, and
+`interpret` takes none. `Run::of` panics outside the mask.
 `Tape::record`'s return is `Detach`. `Network::forward` still
 evaluates the whole spec. An unnamed keep-set node inside a
 pattern is a fusion barrier; a named result (batch-norm's

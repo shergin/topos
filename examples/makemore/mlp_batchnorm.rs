@@ -22,7 +22,7 @@ mod corpus;
 
 use std::time::Instant;
 
-use topos::{BatchNorm, Shape, Tape, Tensor, Value, cross_entropy, init};
+use topos::{BatchNorm, Numerics, Shape, Tape, Tensor, Value, cross_entropy, init};
 
 use chart::loss_chart;
 use corpus::{VOCABULARY_LEN, draw, from_token, load_names, shuffle, training_samples};
@@ -151,8 +151,8 @@ fn main() {
         .entry([loss])
         .observe([mean, variance])
         .backward()
-        .lower();
-    let sampling_plan = network.entry([sample_probabilities]).lower();
+        .lower(Numerics::Fast);
+    let sampling_plan = network.entry([sample_probabilities]).lower(Numerics::Fast);
 
     // The running estimates: loop-owned payloads, never engine state.
     let mut mean_estimate = Tensor::filled([HIDDEN_LEN], 0.0_f32);

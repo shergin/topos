@@ -144,12 +144,9 @@ fn main() {
     let network = tape.into_network();
     let mut parameters = network.parameters();
     // The example claims equality with the interpreter's route, and
-    // equality is the `Exact` posture; the default `Fast` promises
-    // only an envelope.
-    let plan = network
-        .entry(adjoints.roots())
-        .numerics(Numerics::Exact)
-        .lower();
+    // equality is the `Exact` posture; `Fast` promises only an
+    // envelope.
+    let plan = network.entry(adjoints.roots()).lower(Numerics::Exact);
 
     // A fresh model is roughly uniform over the vocabulary, so the
     // first printed loss should sit near `ln(27) ~ 3.30`; matched

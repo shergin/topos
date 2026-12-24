@@ -211,12 +211,9 @@ fn main() {
     let adjoints = tape.differentiate(loss, parameter_symbols);
     let network = tape.into_network();
     // The oracle route claims equality with `makemore_mlp_compiled`,
-    // and equality is the `Exact` posture; the default `Fast`
-    // promises only an envelope.
-    let plan = network
-        .entry(adjoints.roots())
-        .numerics(Numerics::Exact)
-        .lower();
+    // and equality is the `Exact` posture; `Fast` promises only an
+    // envelope.
+    let plan = network.entry(adjoints.roots()).lower(Numerics::Exact);
     let module = plan.emit_stablehlo().expect("the joint step emits");
     println!(
         "emitted the joint step: {} nodes, {} bytes of StableHLO",

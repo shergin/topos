@@ -1,4 +1,4 @@
-use crate::{Opcode, Shape, Tape, Tensor};
+use crate::{Numerics, Opcode, Shape, Tape, Tensor};
 
 #[test]
 fn describe_prints_the_golden_spec() {
@@ -104,6 +104,9 @@ fn plan_results_are_the_declared_order() {
 
     // Roots in request order, then observes; declaration order, not
     // allocation order.
-    let plan = network.compile(crate::Entry::roots([cubed, squared]).observe([x]));
+    let plan = network.compile(
+        crate::Entry::roots([cubed, squared]).observe([x]),
+        Numerics::Fast,
+    );
     assert_eq!(plan.results(), [cubed, squared, x]);
 }

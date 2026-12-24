@@ -1,4 +1,4 @@
-use crate::{Backend, Entry, Tape, Tensor};
+use crate::{Backend, Entry, Numerics, Tape, Tensor};
 
 #[test]
 fn interpret_evaluates_the_declared_closure_and_nothing_else() {
@@ -44,8 +44,8 @@ fn lower_matches_the_detached_compile() {
     let network = tape.into_network();
     let parameters = network.parameters();
 
-    let bound = network.entry([loss]).backward().lower();
-    let detached = network.compile(Entry::roots([loss]).backward());
+    let bound = network.entry([loss]).backward().lower(Numerics::Fast);
+    let detached = network.compile(Entry::roots([loss]).backward(), Numerics::Fast);
     let bound_run = bound.forward(&parameters, []);
     let detached_run = detached.forward(&parameters, []);
     assert_eq!(bound_run.of(loss).scalar(), detached_run.of(loss).scalar());
@@ -68,16 +68,16 @@ fn a_detached_entry_survives_a_reopen() {
     let tape = network.into_tape();
     let _late = tape.resolve(loss) * 2.0;
     let network = tape.into_network();
-    let plan = network.compile(entry);
+    let plan = network.compile(entry, Numerics::Fast);
     let run = plan.forward(&network.parameters(), []);
     assert_eq!(run.of(loss).scalar(), 1.0);
 }
 
 #[test]
 fn interpret_answers_the_oracle_bits_and_consults_no_backend() {
-    // The entry declares no posture, so its plans default to `Fast`,
-    // while the interpreter must stay exact. The product and the maps
-    // are above the CPU backends' size thresholds, and the vector
+    // The interpreter takes no posture and must stay exact, although
+    // the ambient posture here is `Fast`. The product and the maps are
+    // above the CPU backends' size thresholds, and the vector
     // kernels serve at any size, so a posture leaking into
     // `interpret` shows up both in the bits and in the tally.
     let payload = |rows: usize, columns: usize, seed: usize| {

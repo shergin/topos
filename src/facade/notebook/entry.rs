@@ -3,11 +3,11 @@
 use malevich::Theme;
 
 use super::html;
-use crate::{BoundEntry, Element, Entry, Numerics, Symbol};
+use crate::{BoundEntry, Element, Entry, Symbol};
 
 impl Entry {
     /// Renders the declared reading: roots, observes, memory
-    /// posture, numerics.
+    /// posture.
     pub fn to_html(&self, theme: Theme) -> String {
         html::card(
             theme,
@@ -28,11 +28,7 @@ impl Entry {
     fn summary(&self) -> String {
         let roots = self.roots.len();
         let observes = self.observe.len();
-        let numerics = match self.numerics {
-            Numerics::Fast => "Fast",
-            Numerics::Exact => "Exact",
-        };
-        format!("entry  \u{b7}  {roots} roots  \u{b7}  {observes} observes  \u{b7}  {numerics}")
+        format!("entry  \u{b7}  {roots} roots  \u{b7}  {observes} observes")
     }
 
     fn body_text(&self) -> String {

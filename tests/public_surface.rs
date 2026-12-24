@@ -47,11 +47,7 @@ fn the_stack_walks_end_to_end_through_the_public_surface() {
     // oracle's bits and the `Fast` plan its envelope, and both
     // describes must be spec lines plus liveness.
     for numerics in [Numerics::Exact, Numerics::Fast] {
-        let plan = network.compile(
-            Entry::roots(adjoints.roots())
-                .observe([loss])
-                .numerics(numerics),
-        );
+        let plan = network.compile(Entry::roots(adjoints.roots()).observe([loss]), numerics);
         let planned = plan.forward(&parameters, []);
         let planned_loss = planned.of(loss).scalar();
         let recorded = planned
@@ -90,7 +86,10 @@ fn the_stack_walks_end_to_end_through_the_public_surface() {
     }
 
     // Emit: the declared results, in declared order.
-    let plan = network.compile(Entry::roots(adjoints.roots()).observe([loss]));
+    let plan = network.compile(
+        Entry::roots(adjoints.roots()).observe([loss]),
+        Numerics::Fast,
+    );
     let module = plan
         .emit_stablehlo()
         .expect("every current operation lowers");

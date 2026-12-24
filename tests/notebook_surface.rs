@@ -12,7 +12,7 @@
 #![cfg(feature = "evcxr")]
 
 use malevich::Theme;
-use topos::{Detach, Numerics, Tape};
+use topos::{Detach, Tape};
 
 #[test]
 fn the_entry_card_data_is_public() {
@@ -21,24 +21,20 @@ fn the_entry_card_data_is_public() {
         [weight, weight * weight].detach()
     });
 
-    let bound = network
-        .entry([loss])
-        .observe([weight])
-        .backward()
-        .numerics(Numerics::Exact);
+    let bound = network.entry([loss]).observe([weight]).backward();
     assert_eq!(bound.entry().roots, [loss]);
 
     let entry = bound.into_entry();
     assert_eq!(entry.roots, [loss]);
     assert_eq!(entry.observe, [weight]);
     assert!(entry.backward);
-    assert_eq!(entry.numerics, Numerics::Exact);
 
     let card = entry.to_html(Theme::DARK);
     assert!(card.contains(&format!("#{}", loss.index())));
     assert!(card.contains(&format!("#{}", weight.index())));
     assert!(card.contains("retain for backward"));
-    assert!(card.contains("Exact"));
+    assert!(!card.contains("Exact"));
+    assert!(!card.contains("Fast"));
 }
 
 #[test]

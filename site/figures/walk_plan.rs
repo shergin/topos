@@ -1,5 +1,5 @@
 {
-    use topos::{Tape, Tensor};
+    use topos::{Numerics, Tape, Tensor};
 
     let tape: Tape<f32> = Tape::new();
     let weights = tape.parameter(Tensor::new([2, 2], [0.5_f32, -0.25, 0.25, 0.4]));
@@ -12,7 +12,7 @@
 
     // The entry declares what a run may read: the loss and the
     // gradient as roots, plus `hidden` as an observed interior.
-    let plan = network.entry(adjoints.roots()).observe([hidden]).lower();
+    let plan = network.entry(adjoints.roots()).observe([hidden]).lower(Numerics::Fast);
     let results = plan.results().iter().map(|symbol| symbol.index());
     show::spec_marked(plan.describe(), results)
 }

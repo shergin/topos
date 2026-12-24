@@ -1,5 +1,5 @@
 {
-    use topos::{Detach, Tape};
+    use topos::{Detach, Numerics, Tape};
 
     let (network, [loss]) = Tape::record(|tape| {
         let w = tape.parameter(0.0_f64);
@@ -8,6 +8,6 @@
         let error = w * x - y;
         [error * error].detach()
     });
-    let plan = network.entry([loss]).lower();
+    let plan = network.entry([loss]).lower(Numerics::Fast);
     show::spec(plan.describe())
 }

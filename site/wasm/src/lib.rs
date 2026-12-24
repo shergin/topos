@@ -155,10 +155,12 @@ fn read(program: &str, target: &str, observe: &str, exact: bool) -> Readings {
     if let Some(observed) = observed {
         entry = entry.observe([observed]);
     }
-    if exact {
-        entry = entry.numerics(Numerics::Exact);
-    }
-    let plan = entry.lower();
+    let numerics = if exact {
+        Numerics::Exact
+    } else {
+        Numerics::Fast
+    };
+    let plan = entry.lower(numerics);
     let results: Vec<usize> = plan.results().iter().map(|symbol| symbol.index()).collect();
     let plan_html = format!(
         "<pre class=\"term ir\">{}</pre>",

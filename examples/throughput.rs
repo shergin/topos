@@ -18,7 +18,7 @@
 
 use std::time::Instant;
 
-use topos::{Backend, Shape, Tape, Tensor, init};
+use topos::{Backend, Numerics, Shape, Tape, Tensor, init};
 
 fn main() {
     let mut accelerated = false;
@@ -87,7 +87,7 @@ fn main() {
     // through an engine-backward plan: `Network::forward` is the
     // exact proving road and never engages a backend, so the plan
     // tier is where a throughput measurement belongs.
-    let plan = network.entry([loss]).backward().lower();
+    let plan = network.entry([loss]).backward().lower(Numerics::Fast);
     let warmup = 2;
     let steps = 8;
     let mut started = Instant::now();

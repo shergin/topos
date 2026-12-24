@@ -43,8 +43,8 @@ It is what a spec is for once the plan leaves the crate.
 ## Spelled today
 
 `Network::forward` and `interpret` always use
-`Numerics::Exact`. The posture an entry asks for is for
-the plan it lowers to. A plan matches the interpreter bit
+`Numerics::Exact`. A plan has no default posture: the
+caller names one in `lower`. A plan matches the interpreter bit
 for bit wherever only exact kernels serve. When
 `TOPOS_STABLEHLO_VALIDATOR` / `TOPOS_STABLEHLO_EVALUATOR`
 point at a toolchain, emitted modules are parsed and

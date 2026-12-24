@@ -7,7 +7,7 @@ fn plan_of(build: impl FnOnce(&Tape<f64>) -> Symbol) -> Plan<f64> {
     let tape: Tape<f64> = Tape::new();
     let root = build(&tape);
     let network = tape.into_network();
-    network.compile(Entry::roots([root]))
+    network.compile(Entry::roots([root]), Numerics::Fast)
 }
 
 /// Returns the fingerprint of the forward plan of the single root
@@ -50,7 +50,7 @@ fn generic_plan<E: Element>() -> Plan<E> {
     let bias = tape.leaf(Tensor::filled([2], E::one()));
     let root = (input.matmul(weight).sum_along(1) + bias).tanh().symbol();
     let network = tape.into_network();
-    network.compile(Entry::roots([root]))
+    network.compile(Entry::roots([root]), Numerics::Fast)
 }
 
 #[test]
@@ -226,14 +226,23 @@ fn results_enter_in_declared_order_with_first_occurrences_kept() {
     let interior = interior.symbol();
     let network = tape.into_network();
 
-    let forward = network.entry([first, second]).lower().fingerprint();
-    let reversed = network.entry([second, first]).lower().fingerprint();
+    let forward = network
+        .entry([first, second])
+        .lower(Numerics::Fast)
+        .fingerprint();
+    let reversed = network
+        .entry([second, first])
+        .lower(Numerics::Fast)
+        .fingerprint();
     let observed = network
         .entry([first, second])
         .observe([interior])
-        .lower()
+        .lower(Numerics::Fast)
         .fingerprint();
-    let repeated = network.entry([first, second, first]).lower().fingerprint();
+    let repeated = network
+        .entry([first, second, first])
+        .lower(Numerics::Fast)
+        .fingerprint();
 
     assert_ne!(forward, reversed);
     assert_ne!(forward, observed);
@@ -248,18 +257,14 @@ fn postures_do_not_enter_the_fingerprint() {
     let loss = input.matmul(weight).tanh().sum().symbol();
     let network = tape.into_network();
 
-    let reference = network.entry([loss]).lower().fingerprint();
-    let backward = network.entry([loss]).backward().lower().fingerprint();
-    let exact = network
+    let reference = network.entry([loss]).lower(Numerics::Fast).fingerprint();
+    let backward = network
         .entry([loss])
-        .numerics(Numerics::Exact)
-        .lower()
+        .backward()
+        .lower(Numerics::Fast)
         .fingerprint();
-    let fast = network
-        .entry([loss])
-        .numerics(Numerics::Fast)
-        .lower()
-        .fingerprint();
+    let exact = network.entry([loss]).lower(Numerics::Exact).fingerprint();
+    let fast = network.entry([loss]).lower(Numerics::Fast).fingerprint();
 
     assert_eq!(backward, reference);
     assert_eq!(exact, reference);

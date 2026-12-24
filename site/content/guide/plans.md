@@ -2,12 +2,12 @@
 
 ## Say what you want to read
 
-A sealed spec is a compilation unit, and it may export several functions that share weights: train and sample, full context and decode. An `Entry` is one such export, declared: the **roots** a run must compute, the extra interior values it will also **observe**, the **memory posture**, and the **numerics**.
+A sealed spec is a compilation unit, and it may export several functions that share weights: train and sample, full context and decode. An `Entry` is one such export, declared: the **roots** a run must compute, the extra interior values it will also **observe**, and the **memory posture**.
 
 ```rust
-let entry = network.entry([loss]).observe([hidden]).numerics(Numerics::Exact);
+let entry = network.entry([loss]).observe([hidden]);
 let run = entry.interpret(&parameters, []);   // the oracle over just those ancestors
-let plan = entry.lower();                     // the compiled schedule
+let plan = entry.lower(Numerics::Exact);      // the compiled schedule
 ```
 
 Say it once. Every executor honors that keep-set: the interpreter evaluates exactly the ancestors of the declared results; a plan is a derived schedule of the same closure. A read outside the declaration panics — an interior that liveness happened to retain is still unreadable, because the contract does not depend on the optimizer's choices. `Network::forward`, the whole-spec oracle, is the debug road for when you really do want every node.
@@ -54,7 +54,7 @@ The catalog matches structures over the frozen columns — a windowed product, a
 
 ## Exact and Fast
 
-Results are a function of the payloads, the compiled features, the numerics posture, and the machine. `Network::forward` and `interpret` are exact by construction: their bits are the same in every build, on every platform, whatever numerics the entry names. A plan under `Numerics::Exact` computes those same bits in the same process, whatever backend features are compiled in. Under `Fast` — a plan's default — a backend may serve large products with sums in its own order, and in every build `exp` and `tanh` run on the crate's own vector kernels, within 2 units in the last place of the reference; that is a labeled choice on the entry, never a silent effect of a feature flag.
+Results are a function of the payloads, the compiled features, the numerics posture, and the machine. `Network::forward` and `interpret` are exact by construction: their bits are the same in every build, on every platform, and neither takes a posture. A plan under `Numerics::Exact` computes those same bits in the same process, whatever backend features are compiled in. Under `Fast` a backend may serve large products with sums in its own order, and in every build `exp` and `tanh` run on the crate's own vector kernels, within 2 units in the last place of the reference; that is a labeled choice you make at `lower`, which has no default, never a silent effect of a feature flag.
 
 {{figure plan_exact_fast}}
 

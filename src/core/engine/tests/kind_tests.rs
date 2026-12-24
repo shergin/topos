@@ -21,7 +21,7 @@ fn pooled_network() -> (crate::Network<f64>, crate::Symbol) {
 #[test]
 fn elected_patterns_are_data() {
     let (network, output) = pooled_network();
-    let plan = network.entry([output]).lower();
+    let plan = network.entry([output]).lower(Numerics::Fast);
 
     let patterns = plan.patterns();
     let kinds: Vec<PatternKind> = patterns.iter().map(|group| group.kind()).collect();
@@ -42,7 +42,7 @@ fn elected_patterns_are_data() {
 #[test]
 fn engine_backward_plans_elect_nothing_but_still_see_the_pool() {
     let (network, output) = pooled_network();
-    let plan = network.compile(Entry::roots([output]).backward());
+    let plan = network.compile(Entry::roots([output]).backward(), Numerics::Fast);
     assert!(plan.patterns().is_empty());
     assert!(!plan.candidates().is_empty());
 }
@@ -50,7 +50,7 @@ fn engine_backward_plans_elect_nothing_but_still_see_the_pool() {
 #[test]
 fn describe_agrees_with_the_data() {
     let (network, output) = pooled_network();
-    let plan = network.entry([output]).lower();
+    let plan = network.entry([output]).lower(Numerics::Fast);
     let described = plan.describe();
     for group in plan.patterns() {
         // The root's spec line is printed, and the root's own line is
@@ -69,7 +69,7 @@ fn exact_numerics_still_elects_the_bit_certified_kernels() {
     // them; the formula-to-fidelity admission is per pattern, not a
     // blanket refusal.
     let (network, output) = pooled_network();
-    let plan = network.entry([output]).numerics(Numerics::Exact).lower();
+    let plan = network.entry([output]).lower(Numerics::Exact);
     let interpreted = network.forward(&network.parameters(), []);
     let planned = plan.forward(&network.parameters(), []);
     assert_eq!(planned.of(output).to_vec(), interpreted.of(output).to_vec());

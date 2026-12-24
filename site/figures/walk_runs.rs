@@ -16,11 +16,11 @@
     let oracle = network.forward(&parameters, []);
     let engine_gradient = oracle.backward(loss).parameters(&parameters);
 
-    // A plan under `Exact` must reproduce the oracle's bits; the
-    // default `Fast` plan may let a backend reorder a sum.
+    // A plan under `Exact` must reproduce the oracle's bits; a
+    // `Fast` plan may let a backend reorder a sum.
     let declare = || network.entry(adjoints.roots()).observe([hidden]);
-    let exact_run = declare().numerics(Numerics::Exact).lower().forward(&parameters, []);
-    let fast_run = declare().lower().forward(&parameters, []);
+    let exact_run = declare().lower(Numerics::Exact).forward(&parameters, []);
+    let fast_run = declare().lower(Numerics::Fast).forward(&parameters, []);
     let recorded_gradient = exact_run.recorded_gradients(&adjoints);
 
     let bits = |tensor: &Tensor<f32>| -> Vec<u32> { tensor.to_vec().iter().map(|v| v.to_bits()).collect() };

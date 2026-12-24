@@ -1,4 +1,4 @@
-use crate::{Numerics, Tape};
+use crate::Tape;
 use malevich::Theme;
 
 #[test]
@@ -9,15 +9,12 @@ fn the_card_names_roots_observes_and_posture() {
     let loss = hidden.sum();
     let (hidden, loss) = (hidden.symbol(), loss.symbol());
     let network = tape.into_network();
-    let html = network
-        .entry([loss])
-        .observe([hidden])
-        .numerics(Numerics::Exact)
-        .to_html(Theme::DARK);
+    let html = network.entry([loss]).observe([hidden]).to_html(Theme::DARK);
     assert!(html.contains("entry"));
     assert!(html.contains("1 roots"));
     assert!(html.contains("1 observes"));
-    assert!(html.contains("Exact"));
+    assert!(!html.contains("Exact"));
+    assert!(!html.contains("Fast"));
     assert!(html.contains("forward-only"));
     assert!(html.contains(&format!("#{}", loss.id.index())));
 }

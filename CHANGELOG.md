@@ -27,7 +27,7 @@ The format is based on [Keep a Changelog], and this project adheres to
   constant's indices were checked when it was built and are not
   checked again. No sum is reordered, so what the function computes
   depends on the plan's posture: from an `Exact` plan it computes the
-  bits of `Network::forward`; from a `Fast` plan, the default, every
+  bits of `Network::forward`; from a `Fast` plan, every
   `exp` and `tanh` uses the fast kernels below, and the function
   equals a `Fast` plan run in the default build bit for bit. A call
   keeps every value on the stack.
@@ -97,25 +97,37 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ### Changed
 
-- **The default posture now changes results in the default build.**
-  Under `Numerics::Fast`, the default for plans and direct tensor
-  calls, every `exp` and `tanh` now runs on the fast kernels, and so
-  does the `exp` inside `softmax`, `log_softmax`, `logsumexp`, and
-  `cross_entropy`. A model that uses any of them computes
-  slightly different numbers than before, by at most 2 ulp per
-  operation, in every build including the default one; a model that
-  uses none of them is unchanged. Training trajectories, losses, and
-  printed digits can move accordingly. To get the previous bits, ask
-  for them: `.numerics(Numerics::Exact)` on the entry you lower, or
-  `Numerics::exactly(|| ...)` around direct tensor calls.
+- **Breaking**: a plan has no default posture. `BoundEntry::lower`
+  and `Network::compile` take it as a required argument:
+  `lower(numerics)` and `compile(entry, numerics)`. The
+  `Entry::numerics` field and the `Entry::numerics` and
+  `BoundEntry::numerics` builder methods are removed; an entry says
+  what to read, not how exactly to compute it, and its notebook card
+  no longer shows a posture. To migrate, `.numerics(p).lower()`
+  becomes `.lower(p)`. A bare `.lower()` must choose:
+  `Numerics::Fast` keeps what that call computed before this change,
+  and `Numerics::Exact` asks for the interpreter's bits.
+- **`Fast` now changes results in the default build.** Under
+  `Numerics::Fast`, every `exp` and `tanh` now runs on the fast
+  kernels, and so does the `exp` inside `softmax`, `log_softmax`,
+  `logsumexp`, and `cross_entropy`. A model that uses any of them
+  computes slightly different numbers than 0.13.2 did, by at most
+  2 ulp per operation, in every build including the default one; a
+  model that uses none of them is unchanged. Training trajectories,
+  losses, and printed digits can move accordingly. A plan changes
+  only where the caller writes `Fast`: `lower(Numerics::Exact)`
+  computes the interpreter's bits. Direct tensor calls outside a run
+  still default to `Fast`, so they do change; wrap them in
+  `Numerics::exactly(|| ...)` to get the previous bits.
   `Network::forward` is always exact and is unchanged.
 - **Breaking**: `BoundEntry::interpret` always computes the reference
   bits, as `Network::forward` does, and consults no backend. It no
-  longer follows `Entry::numerics`, which now names the posture of
-  lowered plans only. Nothing fails to compile, so check the callers:
-  code that interpreted an entry under the default `Fast` now gets
-  exact numbers, and runs slower where a backend or a vector `exp` or
-  `tanh` used to serve. For speed, `lower` the entry and run the plan.
+  longer follows a posture named on the entry; only plans take one.
+  A call without `.numerics(..)` still compiles, so check the
+  callers: code that interpreted an entry under the old default,
+  `Fast`, now gets exact numbers, and runs slower where a backend
+  or a vector `exp` or `tanh` used to serve. For speed, `lower` the
+  entry and run the plan.
 - The whole-training-step table in `docs/acceleration.md` is
   re-measured on the current tree, one sample per cell (two for the
   default build on `mnist`): `accelerate` saves 16% of a step on

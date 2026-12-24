@@ -1,6 +1,6 @@
 {
     use malevich::{Line, Plot};
-    use topos::{Tape, Tensor};
+    use topos::{Numerics, Tape, Tensor};
 
     let tape: Tape<f32> = Tape::new();
     let weights = tape.parameter(Tensor::new([2, 2], [0.5_f32, -0.25, 0.25, 0.4]));
@@ -15,7 +15,7 @@
     // current parameters, reads the recorded gradient, and mints the
     // next parameters. The learning rate is spread over each gradient
     // explicitly, because nothing broadcasts by accident.
-    let plan = network.entry(adjoints.roots()).lower();
+    let plan = network.entry(adjoints.roots()).lower(Numerics::Fast);
     let learning_rate = Tensor::from(0.05_f32);
     let mut current = network.parameters();
     let mut losses = Vec::new();

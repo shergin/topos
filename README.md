@@ -11,8 +11,8 @@ function you can build into your own program.
 - **Read it.** The model, its gradient, and the schedule each print as
   a numbered list you can follow line by line.
 - **Check it.** A plain, slow interpreter defines the right answer. Ask
-  for `Exact` and every faster path must return the same bits. The
-  default, `Fast`, says how far it may drift.
+  for `Exact` and every faster path must return the same bits.
+  `Fast` says how far they may drift.
 - **Ship it.** `plan.emit_rust("score")` writes a small model as one
   function over fixed-size arrays: 205 ns a call and no allocations
   for a 32-64-32-1 network on an M1 Pro.
@@ -71,13 +71,14 @@ same in your browser, for a graph you type.
 
 The interpreter is the referee. `Network::forward` walks the list one
 operation at a time, is always exact, and gives the same bits in every
-build. Speed comes from plans, and a plan runs under one of two rules:
+build. Speed comes from plans, and a plan runs under one of two rules.
+There is no default: you name the rule when you make the plan.
 
-- `Fast`, the default, may differ from the interpreter. In the default
-  build that happens only where a model takes an `exp` or a `tanh`
-  (a softmax contains one), by at most 2 ulp per operation. A ulp is
-  the gap between neighboring floats. A hardware backend also adds
-  its sums in its own order.
+- `Fast` may differ from the interpreter. In the default build that
+  happens only where a model takes an `exp` or a `tanh` (a softmax
+  contains one), by at most 2 ulp per operation. A ulp is the gap
+  between neighboring floats. A hardware backend also adds its sums
+  in its own order.
 - `Exact` gives the interpreter's bits back, in every build.
 
 ```rust
@@ -89,7 +90,7 @@ let (network, [output]) = Tape::record(|tape| {
     [(input * weight).tanh()].detach()
 });
 let parameters = network.parameters();
-let plan = network.entry([output]).numerics(Numerics::Exact).lower();
+let plan = network.entry([output]).lower(Numerics::Exact);
 
 let referee = network.forward(&parameters, []);
 let run = plan.forward(&parameters, []);

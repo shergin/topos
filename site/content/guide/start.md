@@ -92,7 +92,7 @@ The second argument of `forward` is the feeds: this run's values for the inputs,
 Everything after the seal is a different way of reading the same six lines. An *entry* declares what a run may read — here just the loss — and lowering it gives a *plan*: the same operations, scheduled, with what happens to each value once computed.
 
 ```rust
-let plan = network.entry([loss]).lower();
+let plan = network.entry([loss]).lower(Numerics::Fast);
 println!("{}", plan.describe());
 ```
 

@@ -14,7 +14,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use topos::{EmitError, MapOperation, Network, Opcode, Plan, Symbol, Tape};
+use topos::{EmitError, MapOperation, Network, Numerics, Opcode, Plan, Symbol, Tape};
 
 use cases::{Case, Literal};
 
@@ -285,7 +285,7 @@ fn emitted_text_follows_the_function_name() {
 fn refusal(network: &Network<f64>, results: &[Symbol]) -> EmitError {
     network
         .entry(results.iter().copied())
-        .lower()
+        .lower(Numerics::Fast)
         .emit_rust("refused")
         .expect_err("the plan has a shape Rust emission refuses")
 }

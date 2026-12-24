@@ -138,7 +138,7 @@ fn the_signature_takes_the_sources_then_each_input_in_schedule_order() {
     let second = tape.input(Tensor::new([2, 2], [0.0; 4]));
     let root = (first.matmul(weights) + second).symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).lower());
+    let text = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert!(text.contains(
         "pub fn forward<E: topos::Element + Copy>(\n    \
          sources: &topos::Sources<E>,\n    \
@@ -156,7 +156,12 @@ fn several_results_return_a_tuple_in_declared_order() {
     let root = (doubled.narrow(1, 0, 2) * doubled.narrow(1, 1, 2)).symbol();
     let doubled = doubled.symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).observe([doubled]).lower());
+    let text = emitted(
+        &network
+            .entry([root])
+            .observe([doubled])
+            .lower(Numerics::Fast),
+    );
     assert!(text.contains(") -> ([E; 4], [E; 6]) {\n"));
     assert!(text.ends_with("    (value_4, value_1)\n}\n"));
 }
@@ -167,7 +172,9 @@ fn an_entry_without_results_returns_the_unit() {
     let input = tape.input(Tensor::new([2], [0.0; 2]));
     let _ = input + input;
     let network = tape.into_network();
-    let plan = network.entry(std::iter::empty::<Symbol>()).lower();
+    let plan = network
+        .entry(std::iter::empty::<Symbol>())
+        .lower(Numerics::Fast);
     let text = emitted(&plan);
     assert!(text.contains(") -> () {\n"));
     assert!(text.ends_with("\n    ()\n}\n"));
@@ -179,7 +186,7 @@ fn the_text_states_the_plan_fingerprint() {
     let tape: Tape<f64> = Tape::new();
     let root = layered(&tape);
     let network = tape.into_network();
-    let plan = network.entry([root]).lower();
+    let plan = network.entry([root]).lower(Numerics::Fast);
     let text = emitted(&plan);
     assert_eq!(stamped_bits(&text), plan.fingerprint().bits());
     assert!(text.contains("    let sources = sources.of(topos::Fingerprint::new(0x"));
@@ -191,7 +198,7 @@ fn a_plan_with_only_inputs_discards_the_checked_sources() {
     let input = tape.input(Tensor::new([2], [0.0; 2]));
     let root = (input * input).symbol();
     let network = tape.into_network();
-    let plan = network.entry([root]).lower();
+    let plan = network.entry([root]).lower(Numerics::Fast);
     let text = emitted(&plan);
     assert_eq!(stamped_bits(&text), plan.fingerprint().bits());
     assert!(text.contains("    let _ = sources.of(topos::Fingerprint::new(0x"));
@@ -203,7 +210,7 @@ fn the_function_carries_the_formatting_attributes() {
     let tape: Tape<f64> = Tape::new();
     let root = layered(&tape);
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).lower());
+    let text = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert!(text.contains("#[rustfmt::skip]\n"));
     assert!(text.contains("#[allow(clippy::all)]\n"));
 }
@@ -215,7 +222,7 @@ fn every_scheduled_node_is_listed_and_no_other() {
     let input = tape.input(Tensor::new([2], [0.0; 2]));
     let unreached = (input * input).symbol();
     let network = tape.into_network();
-    let plan = network.entry([root]).lower();
+    let plan = network.entry([root]).lower(Numerics::Fast);
     let text = emitted(&plan);
     let mut listed = 0;
     for node in plan.nodes() {
@@ -252,7 +259,7 @@ fn a_value_read_twice_is_materialized() {
     let sum = x + y;
     let root = (sum * sum).symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).lower());
+    let text = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert_eq!(loops(&text), 2);
     assert_eq!(lines_containing(&text, "let mut value_"), 2);
     assert!(text.contains("value_3[index] = value_2[index] * value_2[index];"));
@@ -267,13 +274,7 @@ fn an_observed_intermediate_is_materialized() {
     let root = sum.tanh().symbol();
     let sum = sum.symbol();
     let network = tape.into_network();
-    let text = emitted(
-        &network
-            .entry([root])
-            .observe([sum])
-            .numerics(Numerics::Exact)
-            .lower(),
-    );
+    let text = emitted(&network.entry([root]).observe([sum]).lower(Numerics::Exact));
     assert_eq!(loops(&text), 2);
     assert!(text.contains("value_3[index] = value_2[index].tanh();"));
     assert!(text.ends_with("    (value_3, value_2)\n}\n"));
@@ -289,7 +290,7 @@ fn layout_operations_write_no_statements() {
     let window = x.permute([1, 0]).narrow(0, 1, 2);
     let root = (window + bias.broadcast_along_like(0, window)).symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).lower());
+    let text = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert_eq!(loops(&text), 2);
     assert_eq!(lines_containing(&text, "let "), 2);
     assert!(text.contains(
@@ -306,7 +307,7 @@ fn a_constant_leaf_reads_its_one_element_in_a_flat_loop() {
     let constant = tape.leaf(Tensor::filled([2, 3], 0.5));
     let root = (x + constant).symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).lower());
+    let text = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert!(text.contains("    let leaf_1 = &sources[0..1];\n"));
     assert!(text.contains(
         "    for index in 0..6 {\n        value_2[index] = input_0[index] + leaf_1[0];\n"
@@ -318,7 +319,7 @@ fn a_bias_broadcast_across_rows_reads_in_a_nested_loop() {
     let tape: Tape<f64> = Tape::new();
     let root = layered(&tape);
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).lower());
+    let text = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert!(text.contains("    for index_0 in 0..2 {\n        for index_1 in 0..4 {\n"));
     assert!(text.contains("parameter_2[index_1]"));
     assert!(!text.contains("for index in"));
@@ -331,7 +332,7 @@ fn a_contiguous_product_passes_row_major_strides() {
     let weights = tape.parameter(Tensor::new([3, 5], [0.0; 15]));
     let root = x.matmul(weights).symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).lower());
+    let text = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert!(text.contains(
         "    let mut value_2 = [E::zero(); 10];\n    \
          topos::reference::multiply_into(\n        \
@@ -352,7 +353,7 @@ fn a_transposed_left_operand_passes_swapped_strides() {
     let weights = tape.parameter(Tensor::new([3, 5], [0.0; 15]));
     let root = x.transpose().matmul(weights).symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).lower());
+    let text = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert!(text.contains("            input_0, [1, 2],\n"));
     assert!(text.contains("            parameter_1, [5, 1],\n"));
     assert!(text.contains("            2, 3, 5,\n"));
@@ -365,7 +366,7 @@ fn a_transposed_right_operand_passes_swapped_strides() {
     let weights = tape.parameter(Tensor::new([5, 3], [0.0; 15]));
     let root = x.matmul(weights.transpose()).symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).lower());
+    let text = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert!(text.contains("            input_0, [3, 1],\n"));
     assert!(text.contains("            parameter_1, [1, 3],\n"));
     assert!(text.contains("            2, 3, 5,\n"));
@@ -379,7 +380,7 @@ fn a_narrowed_operand_passes_a_slice_from_its_offset() {
     let doubled = x + x;
     let root = doubled.narrow(0, 2, 2).matmul(weights).symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).lower());
+    let text = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert!(text.contains("            &value_2[6..], [3, 1],\n"));
     assert!(text.contains("            parameter_1, [2, 1],\n"));
     assert!(text.contains("            2, 3, 2,\n"));
@@ -391,7 +392,7 @@ fn a_view_returned_as_a_result_is_copied_out() {
     let x = tape.input(Tensor::new([2, 3], [0.0; 6]));
     let root = x.transpose().symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).lower());
+    let text = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert!(text.contains("    // Result 1 is a view: its elements are copied out.\n"));
     assert!(text.contains("value_1[index_0 * 2 + index_1] = input_0[index_0 + index_1 * 3];"));
     assert!(text.ends_with("    value_1\n}\n"));
@@ -403,7 +404,7 @@ fn a_narrowed_prefix_returned_as_a_result_is_copied() {
     let x = tape.input(Tensor::new([4, 3], [0.0; 12]));
     let root = (x + x).narrow(0, 0, 2).symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([root]).lower());
+    let text = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert!(text.contains(") -> [E; 6] {\n"));
     assert!(text.contains("    // Result 2 is a view: its elements are copied out.\n"));
     assert!(text.contains("    let mut value_2 = [E::zero(); 6];\n"));
@@ -415,7 +416,7 @@ fn a_narrowed_prefix_returned_as_a_result_is_copied() {
 fn refused<const COUNT: usize>(network: &Network<f64>, roots: [Symbol; COUNT]) -> EmitError {
     network
         .entry(roots)
-        .lower()
+        .lower(Numerics::Fast)
         .emit_rust("forward")
         .expect_err("the plan does not lower")
 }
@@ -518,8 +519,8 @@ fn the_text_does_not_depend_on_the_element_type() {
         let double_root = layered(&double);
         let double = double.into_network();
         assert_eq!(
-            emitted(&single.entry([single_root]).numerics(numerics).lower()),
-            emitted(&double.entry([double_root]).numerics(numerics).lower())
+            emitted(&single.entry([single_root]).lower(numerics)),
+            emitted(&double.entry([double_root]).lower(numerics))
         );
     }
 }
@@ -530,8 +531,8 @@ fn the_text_does_not_depend_on_backward() {
     let root = layered(&tape);
     let network = tape.into_network();
     for numerics in [Numerics::Exact, Numerics::Fast] {
-        let plain = emitted(&network.entry([root]).numerics(numerics).lower());
-        let backward = emitted(&network.entry([root]).numerics(numerics).backward().lower());
+        let plain = emitted(&network.entry([root]).lower(numerics));
+        let backward = emitted(&network.entry([root]).backward().lower(numerics));
         assert_eq!(plain, backward);
     }
 }
@@ -548,8 +549,8 @@ fn a_plan_without_maps_reads_the_same_under_either_posture() {
         .sum_along(1)
         .symbol();
     let network = tape.into_network();
-    let exact = emitted(&network.entry([root]).numerics(Numerics::Exact).lower());
-    let fast = emitted(&network.entry([root]).numerics(Numerics::Fast).lower());
+    let exact = emitted(&network.entry([root]).lower(Numerics::Exact));
+    let fast = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert_eq!(exact, fast);
     assert!(!fast.contains("fast("));
 }
@@ -578,8 +579,8 @@ fn the_postures_differ_exactly_in_their_map_calls() {
     let mapped = x.tanh().exp().ln() + x.sin() * x.cos() + x.sqrt() + x.log1p() - x.expm1();
     let root = (mapped.erf() + mapped).log_softmax(1).symbol();
     let network = tape.into_network();
-    let exact = emitted(&network.entry([root]).numerics(Numerics::Exact).lower());
-    let fast = emitted(&network.entry([root]).numerics(Numerics::Fast).lower());
+    let exact = emitted(&network.entry([root]).lower(Numerics::Exact));
+    let fast = emitted(&network.entry([root]).lower(Numerics::Fast));
     assert_ne!(exact, fast);
     assert!(!exact.contains("fast("));
     let operations = [
@@ -677,7 +678,7 @@ fn small_plan() -> Plan<f64> {
     let tape: Tape<f64> = Tape::new();
     let x = tape.input(Tensor::new([2], [0.0; 2]));
     let root = (x * x).symbol();
-    tape.into_network().entry([root]).lower()
+    tape.into_network().entry([root]).lower(Numerics::Fast)
 }
 
 #[test]
@@ -700,13 +701,13 @@ fn an_empty_name_is_refused() {
 
 /// Returns the emitted text of the plan of `root` alone.
 fn emitted_root(network: &Network<f64>, root: Symbol) -> String {
-    emitted(&network.entry([root]).lower())
+    emitted(&network.entry([root]).lower(Numerics::Fast))
 }
 
 /// Returns the emitted text of the plan of `root` alone under
 /// `Numerics::Exact`, whose maps are the element's exact methods.
 fn emitted_exact(network: &Network<f64>, root: Symbol) -> String {
-    emitted(&network.entry([root]).numerics(Numerics::Exact).lower())
+    emitted(&network.entry([root]).lower(Numerics::Exact))
 }
 
 #[test]
@@ -766,8 +767,7 @@ fn a_sum_of_a_strided_value_copies_it_once_for_every_reader() {
         &network
             .entry([total])
             .observe([later])
-            .numerics(Numerics::Exact)
-            .lower(),
+            .lower(Numerics::Exact),
     );
     assert_eq!(lines_containing(&text, "let mut value_1 "), 1);
     assert!(text.contains("value_1[index_0 * 2 + index_1] = input_0[index_0 + index_1 * 3];"));
@@ -967,7 +967,7 @@ fn log_sum_exp_under<const RANK: usize>(
     };
     let root = root.symbol();
     let network = tape.into_network();
-    emitted(&network.entry([root]).numerics(numerics).lower())
+    emitted(&network.entry([root]).lower(numerics))
 }
 
 #[test]
@@ -1064,7 +1064,7 @@ fn a_selection_leaf_reads_the_index_block() {
     let selection = tape.leaf(Tensor::selection([2, 0], 4, 1.0));
     let root = table.gather(selection).symbol();
     let network = tape.into_network();
-    let plan = network.entry([root]).lower();
+    let plan = network.entry([root]).lower(Numerics::Fast);
     let text = emitted(&plan);
     assert!(text.contains("    let selection_1 = &indices[0..2];\n"));
     assert!(!text.contains("leaf_1"));
@@ -1101,7 +1101,7 @@ fn a_leaf_read_both_ways_gets_both_bindings() {
     let gathered = table.gather(selection).symbol();
     let doubled = (selection + selection).symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([gathered, doubled]).lower());
+    let text = emitted(&network.entry([gathered, doubled]).lower(Numerics::Fast));
     // The element binding sits under the leaf, the index binding under
     // the lookup that first reads a row through it.
     let leaf = text.find("    //    1  Leaf").expect("the leaf is listed");
@@ -1134,7 +1134,7 @@ fn a_selection_leaf_is_bound_once_before_its_first_lookup() {
     let scattered = rows.scatter(selection).symbol();
     let gathered = table.gather(selection).symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([scattered, gathered]).lower());
+    let text = emitted(&network.entry([scattered, gathered]).lower(Numerics::Fast));
     assert_eq!(lines_containing(&text, "let selection_1 = "), 1);
     // At function scope, under the scatter's listing and before its
     // block, so that the later gather sees it too.
@@ -1181,7 +1181,7 @@ fn a_selection_leaf_is_bound_before_the_first_lookup_that_reads_a_row() {
         .symbol();
     let looked_up = table.gather(selection).symbol();
     let network = tape.into_network();
-    let text = emitted(&network.entry([repeated, looked_up]).lower());
+    let text = emitted(&network.entry([repeated, looked_up]).lower(Numerics::Fast));
     // Node 3 broadcasts, node 4 gathers through it without a row, and
     // node 5 gathers through the table with one.
     let binding = text

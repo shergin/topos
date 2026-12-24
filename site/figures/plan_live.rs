@@ -1,6 +1,6 @@
 {
     use malevich::{Line, LineStyle, Plot};
-    use topos::{Activation, Mlp, Module, Shape, Tape, Tensor, init};
+    use topos::{Activation, Mlp, Module, Numerics, Shape, Tape, Tensor, init};
 
     let tape: Tape<f32> = Tape::new();
     let mlp = Mlp::new(&tape, &[8, 32, 32, 4], Activation::Tanh, init::xavier(3));
@@ -11,8 +11,8 @@
     let loss = loss.symbol();
     let network = tape.into_network();
 
-    let training = network.entry(adjoints.roots()).lower();
-    let inference = network.entry([loss]).lower();
+    let training = network.entry(adjoints.roots()).lower(Numerics::Fast);
+    let inference = network.entry([loss]).lower(Numerics::Fast);
     let series = |plan: &topos::Plan<f32>| -> Vec<f64> {
         plan.live_series().iter().map(|&elements| elements as f64).collect()
     };

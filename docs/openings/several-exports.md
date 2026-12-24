@@ -41,10 +41,11 @@ the full-window one.
 
 ## Spelled today
 
-`Entry` is that list: results, extra values to observe,
-memory and numerics choices. `network.entry([loss])` binds
+`Entry` is that list: results, extra values to observe, and
+the memory choice. `network.entry([loss])` binds
 it. `interpret` runs the slow path over just those
-ancestors. `lower` builds the plan. `Plan::results` is the
+ancestors. `lower` builds the plan, and its argument says
+whether the plan is `Exact` or `Fast`. `Plan::results` is the
 list `emit_stablehlo` returns. `Run::of` panics on a name
 this run did not compute. `Network::forward` still runs
 the whole graph. That is the debug path, not training.

@@ -1,4 +1,4 @@
-use crate::{Fingerprint, Network, Plan, Symbol, Tape, Tensor};
+use crate::{Fingerprint, Network, Numerics, Plan, Symbol, Tape, Tensor};
 
 use super::Span;
 
@@ -25,7 +25,7 @@ fn recorded() -> Recorded {
     let _unreached_leaf = tape.leaf(Tensor::new([2], [8.0, 8.0]));
     let root = (dense + filled + constant + buffer + transposed + input).symbol();
     let network = tape.into_network();
-    let plan = network.entry([root]).lower();
+    let plan = network.entry([root]).lower(Numerics::Fast);
     Recorded { network, plan }
 }
 
@@ -43,7 +43,7 @@ fn affine() -> (Network<f64>, Plan<f64>) {
     let input = tape.input(Tensor::new([2, 2], [0.0; 4]));
     let root = (input.matmul(weights) + bias).symbol();
     let network = tape.into_network();
-    let plan = network.entry([root]).lower();
+    let plan = network.entry([root]).lower(Numerics::Fast);
     (network, plan)
 }
 
@@ -77,7 +77,7 @@ fn a_plan_with_only_inputs_packs_an_empty_block() {
     let input = tape.input(Tensor::new([2], [1.0, 2.0]));
     let root = (input * input).symbol();
     let network = tape.into_network();
-    let plan = network.entry([root]).lower();
+    let plan = network.entry([root]).lower(Numerics::Fast);
     assert!(plan.source_spans().is_empty());
     let sources = plan.sources(&network.parameters());
     assert!(sources.of(plan.fingerprint()).is_empty());
@@ -170,7 +170,7 @@ fn selection_leaves_pack_their_rows_in_schedule_order() {
     let first = table.gather(three).symbol();
     let second = table.gather(one).symbol();
     let network = tape.into_network();
-    let plan = network.entry([first, second]).lower();
+    let plan = network.entry([first, second]).lower(Numerics::Fast);
     assert_eq!(triples(&plan.selection_spans()), [(1, 0, 3), (2, 3, 1)]);
     assert_eq!(triples(&plan.source_spans()), [(0, 0, 8)]);
     let sources = plan.sources(&network.parameters());
@@ -195,7 +195,7 @@ fn a_leaf_read_for_its_elements_as_well_packs_into_both_blocks() {
     let second = table.gather(both).symbol();
     let sum = (both + dense).symbol();
     let network = tape.into_network();
-    let plan = network.entry([first, second, sum]).lower();
+    let plan = network.entry([first, second, sum]).lower(Numerics::Fast);
     assert_eq!(
         triples(&plan.source_spans()),
         [(0, 0, 8), (2, 8, 8), (3, 16, 8)]
@@ -217,7 +217,7 @@ fn an_input_selection_packs_nothing() {
     let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
     let root = table.gather(selection).symbol();
     let network = tape.into_network();
-    let plan = network.entry([root]).lower();
+    let plan = network.entry([root]).lower(Numerics::Fast);
     assert!(plan.selection_spans().is_empty());
     let sources = plan.sources(&network.parameters());
     assert!(sources.indices(plan.fingerprint()).is_empty());
@@ -250,6 +250,6 @@ fn packing_refuses_a_dense_leaf_read_as_a_selection() {
     ));
     let root = table.gather(selection).symbol();
     let network = tape.into_network();
-    let plan = network.entry([root]).lower();
+    let plan = network.entry([root]).lower(Numerics::Fast);
     plan.sources(&network.parameters());
 }

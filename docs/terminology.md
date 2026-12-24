@@ -63,12 +63,13 @@ inputs use the recorded default.
 ## Running
 
 **Entry.** A function exported from a network: roots, observes,
-memory posture, numerics. `network.entry([loss]).interpret(...)`
+memory posture. `network.entry([loss]).interpret(...)`
 runs the interpreter over that closure: the oracle for those
 results, always exact, as `Network::forward` is for the whole
-spec. `network.entry([loss]).lower()` is the plan, and the
-entry's numerics are the plan's: `interpret` ignores them. One
-spec may export several entries that share weights.
+spec. `network.entry([loss]).lower(Numerics::Fast)` is the plan.
+The entry carries no numerics: the caller states them in `lower`,
+and `interpret` takes none. One spec may export several entries
+that share weights.
 
 **Run.** One forward execution's payloads. `Network::forward`
 evaluates the whole spec; an entry's `interpret` evaluates only
@@ -180,11 +181,12 @@ nearest-even. Accumulations stay in `f32` until the final total.
 the crate's fused kernels, and StableHLO emission. Opt-in cargo
 features; declines fall to the interpreter.
 
-**Numerics.** `Fast` (default) may reorder float math, and in
-every build computes `exp` and `tanh` with vector kernels within
-2 ulp of the reference. `Exact` is interpreter bits, in every
-build. A labeled choice on the
-entry, not a feature flag.
+**Numerics.** `Fast` may reorder float math, and in every build
+computes `exp` and `tanh` with vector kernels within 2 ulp of the
+reference. `Exact` is interpreter bits, in every build. A labeled
+choice, not a feature flag: the caller states it in `lower` or
+`compile`, and a plan has no default. Direct tensor calls outside
+a run use `Fast` unless `Numerics::exactly` scopes them.
 
 See [Acceleration](acceleration.md).
 

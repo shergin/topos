@@ -40,8 +40,7 @@ impl<E: Element> Case<E> {
         self.network
             .entry(self.roots.iter().copied())
             .observe(self.observes.iter().copied())
-            .numerics(numerics)
-            .lower()
+            .lower(numerics)
     }
 
     /// Lowers the case's entry under `Numerics::Exact`: every map is
@@ -51,7 +50,7 @@ impl<E: Element> Case<E> {
         self.plan(Numerics::Exact)
     }
 
-    /// Lowers the case's entry under `Numerics::Fast`, the default:
+    /// Lowers the case's entry under `Numerics::Fast`:
     /// every map is the element's `fast` reading.
     pub fn fast_plan(&self) -> Plan<E> {
         self.plan(Numerics::Fast)

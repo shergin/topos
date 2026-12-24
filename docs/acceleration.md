@@ -9,10 +9,11 @@ you can write.
 
 The interpreter's bits stay the spec. A faster kernel that reorders
 float math or approximates a function is a labeled `Fast` run,
-never a silent effect of a feature flag. `Fast` is the default
-posture of a plan (the fidelity its runs demand of their kernels),
-so a default plan differs from the interpreter wherever a model
-takes an `exp` or a `tanh`; see [Fast and exact](#fast-and-exact).
+never a silent effect of a feature flag. A plan has no default
+posture (the fidelity its runs demand of their kernels): you name
+one when you lower the entry. A `Fast` plan differs from the
+interpreter wherever a model takes an `exp` or a `tanh`; see
+[Fast and exact](#fast-and-exact).
 
 The tables are a snapshot from one Apple M1 Pro. They show
 order-of-magnitude and which rung wins, not a promise for your
@@ -142,11 +143,12 @@ binary never disagree.
 `Network::forward` — whole-spec evaluation, the proving road — is
 exact by construction: its bits are the same in every build, on
 every platform. `BoundEntry::interpret`, the same walk over one
-entry's results, is exact too, whatever numerics the entry names.
-What `Fast` (the default for plans and for direct tensor calls)
-gives up is bit-identity with that oracle, in two ways. Hardware
-backends reassociate sums. And in every build, the default one
-included, `exp` and `tanh` (so also `softmax`, `log_softmax`,
+entry's results, is exact too, and takes no posture. A plan has no
+default: `lower` takes the posture as its argument. Direct tensor
+calls outside a run cannot take one, so they run under `Fast`.
+What `Fast` gives up is bit-identity with that oracle, in two
+ways. Hardware backends reassociate sums. And in every build, the
+default one included, `exp` and `tanh` (so also `softmax`, `log_softmax`,
 `logsumexp`, and `cross_entropy`) run on the vector kernels, each
 result within 2 ulp of `libm`'s. Every other operation in the
 default build still answers the interpreter's bits under `Fast`.
@@ -175,8 +177,8 @@ at baseline SSE2 and at AVX2, except the standalone `f64` `exp`
 loop at SSE2.
 
 ```rust
-let exact = network.entry([loss]).numerics(Numerics::Exact).lower();
-let fast = network.entry([loss]).lower();
+let exact = network.entry([loss]).lower(Numerics::Exact);
+let fast = network.entry([loss]).lower(Numerics::Fast);
 ```
 
 A dependency that enables `topos/accelerate` enables it for the
@@ -250,7 +252,7 @@ arithmetic grows.
 The function reorders no sum, and it follows the plan's posture.
 Emitted from an `Exact` plan, it returns the bits of
 `Network::forward`, not an approximation. Emitted from a `Fast`
-plan, the default, it writes every `exp` and `tanh` with the
+plan, it writes every `exp` and `tanh` with the
 vector kernels, inside its own loops; it then equals a `Fast` plan
 run in the default build bit for bit, and a model with no `exp` or
 `tanh` (the ReLU networks above) still gets the interpreter's

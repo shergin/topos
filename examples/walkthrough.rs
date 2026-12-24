@@ -92,7 +92,7 @@ fn main() {
     // declared must survive; the undeclared may be skipped, freed,
     // or fused.
     let declare = || network.entry(adjoints.roots()).observe([hidden]);
-    let plan = declare().lower();
+    let plan = declare().lower(Numerics::Fast);
     println!("The same operations, scheduled. Each line also says what happens to the");
     println!("value once computed: kept for reading, or freed after its last use. The");
     println!("last line is the plan's own memory accounting: the most elements alive at");
@@ -152,11 +152,11 @@ fn main() {
     let engine_gradient = oracle.backward(loss).parameters(&parameters);
 
     // A plan under `Exact` must reproduce those bits. Under `Fast`,
-    // the default, a backend feature may serve large products with
-    // sums in a different order, and in every build the `tanh` runs
-    // on the crate's vector kernel; that difference is a labeled
-    // choice on the entry, never a silent effect of a feature flag.
-    let exact = declare().numerics(Numerics::Exact).lower();
+    // a backend feature may serve large products with sums in a
+    // different order, and in every build the `tanh` runs on the
+    // crate's vector kernel; that difference is a labeled choice made
+    // at `lower`, never a silent effect of a feature flag.
+    let exact = declare().lower(Numerics::Exact);
     let exact_run = exact.forward(&parameters, []);
     let fast_run = plan.forward(&parameters, []);
     let recorded_gradient = exact_run.recorded_gradients(&adjoints);

@@ -59,7 +59,7 @@ let parameters = network.parameters();
 An entry declares what a run may read: its roots — the loss and the gradient, in that order, which is what `adjoints.roots()` lists — plus any interior we also want to look at. Reading an undeclared interior panics. That declaration is the license the scheduler works under: the declared must survive; the undeclared may be skipped, freed, or fused.
 
 ```rust
-let plan = network.entry(adjoints.roots()).observe([hidden]).lower();
+let plan = network.entry(adjoints.roots()).observe([hidden]).lower(Numerics::Fast);
 println!("{}", plan.describe());
 ```
 
@@ -94,12 +94,12 @@ let oracle = network.forward(&parameters, []);
 let engine_gradient = oracle.backward(loss).parameters(&parameters);
 ```
 
-A plan under `Exact` must reproduce those bits. Under `Fast`, the default, a backend feature may serve large products with sums in a different order, and in every build the `tanh` runs on the crate's own vector kernel, within 2 units in the last place; that difference is a labeled choice on the entry, never a silent effect of a feature flag.
+A plan under `Exact` must reproduce those bits. Under `Fast`, a backend feature may serve large products with sums in a different order, and in every build the `tanh` runs on the crate's own vector kernel, within 2 units in the last place; that difference is a labeled choice made at `lower`, never a silent effect of a feature flag.
 
 ```rust
 let declare = || network.entry(adjoints.roots()).observe([hidden]);
-let exact_run = declare().numerics(Numerics::Exact).lower().forward(&parameters, []);
-let fast_run = declare().lower().forward(&parameters, []);
+let exact_run = declare().lower(Numerics::Exact).forward(&parameters, []);
+let fast_run = declare().lower(Numerics::Fast).forward(&parameters, []);
 let recorded_gradient = exact_run.recorded_gradients(&adjoints);
 ```
 

@@ -9,8 +9,8 @@
     let parameters = network.parameters();
 
     let interpreter = network.forward(&parameters, []);
-    let exact = network.entry([loss]).numerics(Numerics::Exact).lower().forward(&parameters, []);
-    let fast = network.entry([loss]).lower().forward(&parameters, []);
+    let exact = network.entry([loss]).lower(Numerics::Exact).forward(&parameters, []);
+    let fast = network.entry([loss]).lower(Numerics::Fast).forward(&parameters, []);
     let bits = |tensor: &Tensor<f32>| tensor.scalar().to_bits();
     assert_eq!(bits(interpreter.of(loss)), bits(exact.of(loss)));
     show::lines([

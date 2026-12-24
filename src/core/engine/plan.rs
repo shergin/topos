@@ -49,7 +49,7 @@ impl Fusion<'_> {
 /// The home consumer's kernel table: the patterns a forward run
 /// replaces with payload calls, and the group each replacement reads.
 /// Admission is not decided here — election reads the `Fused`
-/// implementer's coverage column under the entry's fidelity — so
+/// implementer's coverage column under the plan's fidelity — so
 /// this table holds only the actions, and it agrees with that column
 /// by test.
 fn fusable(pattern: &Pattern) -> Option<Fusion<'_>> {
@@ -175,7 +175,7 @@ impl<E: Element> Plan<E> {
         // frozen columns, posture-blind; each consumer then elects
         // what its repertoire supports. The home repertoire reads
         // the `Fused` implementer's coverage column under the fidelity
-        // the request's numerics demands — build facts only, so the
+        // the plan's numerics demands — build facts only, so the
         // plan's shape depends on the binary, never the machine —
         // and is additionally gated by memory posture: fusing
         // requires the chain to never materialize, so it is a
@@ -298,8 +298,9 @@ impl<E: Element> Plan<E> {
         self.backward
     }
 
-    /// Returns the numerics posture this plan's runs execute under,
-    /// as chosen by [`Entry::numerics`](crate::Entry::numerics()).
+    /// Returns the numerics posture this plan's runs execute under:
+    /// the argument of [`BoundEntry::lower`](crate::BoundEntry::lower)
+    /// or [`Network::compile`](crate::Network::compile) that made it.
     pub fn numerics(&self) -> Numerics {
         self.numerics
     }
@@ -740,9 +741,11 @@ impl<E: Element> Plan<E> {
 }
 
 impl<E: Element> Network<E> {
-    /// Compiles a detached `entry` into a [`Plan`]: the late-binding
-    /// twin of [`BoundEntry::lower`](crate::BoundEntry::lower), for
-    /// entries stored across phases.
+    /// Compiles a detached `entry` into a [`Plan`] whose runs execute
+    /// under `numerics`: the late-binding twin of
+    /// [`BoundEntry::lower`](crate::BoundEntry::lower), for entries
+    /// stored across phases. A stored entry carries no posture, so
+    /// the caller states it here, where the plan is made.
     ///
     /// Forward-only entries (never calling
     /// [`Entry::backward`](crate::Entry::backward())) free every
@@ -752,14 +755,8 @@ impl<E: Element> Network<E> {
     ///
     /// # Panics
     /// Panics if a root or observe does not resolve in this network.
-    pub fn compile(&self, entry: Entry) -> Plan<E> {
-        Plan::new(
-            self,
-            &entry.roots,
-            &entry.observe,
-            entry.backward,
-            entry.numerics,
-        )
+    pub fn compile(&self, entry: Entry, numerics: Numerics) -> Plan<E> {
+        Plan::new(self, &entry.roots, &entry.observe, entry.backward, numerics)
     }
 }
 

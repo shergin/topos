@@ -28,8 +28,8 @@ mod corpus;
 use std::time::Instant;
 
 use topos::{
-    Dropout, Embedding, Module, RmsNorm, Shape, Tape, Tensor, Value, concat, cross_entropy, init,
-    scaled_dot_product,
+    Dropout, Embedding, Module, Numerics, RmsNorm, Shape, Tape, Tensor, Value, concat,
+    cross_entropy, init, scaled_dot_product,
 };
 
 use chart::loss_chart;
@@ -277,8 +277,8 @@ fn main() {
 
     // Entry once: training keeps only the loss, sampling is
     // forward-only.
-    let training_plan = network.entry([loss]).backward().lower();
-    let sampling_plan = network.entry([sample_probabilities]).lower();
+    let training_plan = network.entry([loss]).backward().lower(Numerics::Fast);
+    let sampling_plan = network.entry([sample_probabilities]).lower(Numerics::Fast);
 
     // The seeded mask factory: two draws per step, one per residual
     // write, deterministic in `(seed, step)` so runs replay bitwise.

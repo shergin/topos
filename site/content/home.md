@@ -34,7 +34,7 @@ cargo add topos
 
 <h3>The interpreter's bits are the truth</h3>
 
-<p>The plain interpreter is the executable spec. Its bits are the same in every build, on every platform. A compiled plan under <code>Exact</code> must reproduce them; a backend that cannot is declined, not trusted. Reordering float math is a labeled choice on the entry, never a silent effect of a feature flag. Two identical runs cannot differ, so a rerun is a checksum.</p>
+<p>The plain interpreter is the executable spec. Its bits are the same in every build, on every platform. A compiled plan under <code>Exact</code> must reproduce them; a backend that cannot is declined, not trusted. Reordering float math is a labeled choice made when you lower a plan, never a silent effect of a feature flag. Two identical runs cannot differ, so a rerun is a checksum.</p>
 
 </div>
 

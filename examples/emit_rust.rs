@@ -88,7 +88,7 @@ use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use topos::{Activation, Mlp, Module, Network, Shape, Symbol, Tape, Tensor, init};
+use topos::{Activation, Mlp, Module, Network, Numerics, Shape, Symbol, Tape, Tensor, init};
 
 /// The checked-in file holding the emitted function.
 const GENERATED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/emit_rust/signal.rs");
@@ -161,7 +161,7 @@ fn main() -> ExitCode {
 
     banner("1. record the model and lower it to a plan");
     let model = record();
-    let plan = model.network.entry([model.score]).lower();
+    let plan = model.network.entry([model.score]).lower(Numerics::Fast);
     println!("The network {SIZES:?} was recorded as a list of operations; lowering it");
     println!(
         "produced a plan: the schedule a run follows. The plan has {} nodes",

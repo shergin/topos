@@ -1,6 +1,6 @@
 {
     use malevich::Theme;
-    use topos::{Numerics, Tape, Tensor};
+    use topos::{Tape, Tensor};
 
     let tape: Tape<f32> = Tape::new();
     let weights = tape.parameter(Tensor::new([2, 2], [0.5_f32, -0.25, 0.25, 0.4]));
@@ -10,6 +10,6 @@
     let adjoints = tape.differentiate(loss, [weights]);
     let hidden = hidden.symbol();
     let network = tape.into_network();
-    let entry = network.entry(adjoints.roots()).observe([hidden]).numerics(Numerics::Exact);
+    let entry = network.entry(adjoints.roots()).observe([hidden]);
     show::card(entry.to_html(Theme::DARK))
 }

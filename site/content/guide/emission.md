@@ -42,7 +42,7 @@ Each comment is the plan's own line for that node, and the code under it is what
 
 The weights do not appear in the text. `Plan::sources` packs them into one block that the function reads, so retraining means packing again, not emitting again. The block carries the plan's fingerprint, a hash of the plan's structure, and the function states the fingerprint it was written from: a generated file left behind by a model change refuses the new weights at its first call instead of misreading them.
 
-The function follows the plan's numerics posture, the fidelity the plan demands of its kernels. From a plan lowered with `Numerics::Exact` it computes exactly the interpreter's bits. From a `Fast` plan, the default, every `exp` and `tanh` uses the crate's fast vector kernels inside the function's own loops: within 2 units in the last place of the exact result, and equal bit for bit to a `Fast` plan run. A model with neither, like the one above, gets the interpreter's bits under both.
+The function follows the plan's numerics posture, the fidelity the plan demands of its kernels. From a plan lowered with `Numerics::Exact` it computes exactly the interpreter's bits. From a `Fast` plan, every `exp` and `tanh` uses the crate's fast vector kernels inside the function's own loops: within 2 units in the last place of the exact result, and equal bit for bit to a `Fast` plan run. A model with neither, like the one above, gets the interpreter's bits under both.
 
 The intended workflow is a checked-in generated file: a small generator writes the text to a `.rs` file you commit, and the serving code includes it. [`emit_rust.rs`](../../examples/#emit_rust) is that loop end to end, with the call timed against `Plan::forward`.
 

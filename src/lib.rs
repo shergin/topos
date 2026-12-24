@@ -101,7 +101,7 @@
 //!   kernels.
 //!
 //! ```no_run
-//! # use topos::{Detach, Tape};
+//! # use topos::{Detach, Numerics, Tape};
 //! # let (network, [loss]) = Tape::record(|tape| {
 //! #     let w = tape.parameter(1.0_f64);
 //! #     [w * w].detach()
@@ -109,7 +109,7 @@
 //! // The compiler surface in three lines: print the spec, lower an
 //! // entry, emit the schedule.
 //! println!("{}", network.describe());
-//! let plan = network.entry([loss]).lower();
+//! let plan = network.entry([loss]).lower(Numerics::Fast);
 //! println!("{}", plan.emit_stablehlo().expect("every operation lowers"));
 //! ```
 //!
@@ -124,9 +124,9 @@
 //! calls the interpreter's own kernels in the recorded order, and a
 //! call of a small model allocates nothing. From an
 //! [`Exact`](Numerics::Exact) plan it computes the bits of
-//! [`Network::forward`]; from a [`Fast`](Numerics::Fast) plan, the
-//! default, its `exp` and `tanh` are the vectorized kernels a `Fast`
-//! run uses, within two units in the last place.
+//! [`Network::forward`]; from a [`Fast`](Numerics::Fast) plan its
+//! `exp` and `tanh` are the vectorized kernels a `Fast` run uses,
+//! within two units in the last place.
 //!
 //! ```
 //! use topos::{Numerics, Tape, Tensor};
@@ -136,9 +136,9 @@
 //! let weights = tape.parameter(Tensor::new([2, 1], [0.5, -0.25]));
 //! let signal = features.matmul(weights).tanh().symbol();
 //! let network = tape.into_network();
-//! // `Exact` asks for the interpreter's bits; leaving it out asks
-//! // for the faster `tanh`.
-//! let plan = network.entry([signal]).numerics(Numerics::Exact).lower();
+//! // `Exact` asks for the interpreter's bits; `Fast` asks for the
+//! // faster `tanh`.
+//! let plan = network.entry([signal]).lower(Numerics::Exact);
 //!
 //! // Written once, by a generator; the text goes into a file the
 //! // serving crate includes.

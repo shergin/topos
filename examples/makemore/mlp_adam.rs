@@ -144,14 +144,11 @@ fn train(
     let adjoints = recorded.then(|| tape.differentiate(loss, parameter_symbols));
     let network = tape.into_network();
     // The example claims equality with the interpreter's route, and
-    // equality is the `Exact` posture; the default `Fast` promises
-    // only an envelope.
-    let plan = adjoints.as_ref().map(|adjoints| {
-        network
-            .entry(adjoints.roots())
-            .numerics(Numerics::Exact)
-            .lower()
-    });
+    // equality is the `Exact` posture; `Fast` promises only an
+    // envelope.
+    let plan = adjoints
+        .as_ref()
+        .map(|adjoints| network.entry(adjoints.roots()).lower(Numerics::Exact));
 
     let mut parameters = network.parameters();
     let mut losses = Vec::new();

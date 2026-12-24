@@ -1,5 +1,5 @@
 {
-    use topos::{Backend, Shape, Tape, init};
+    use topos::{Backend, Numerics, Shape, Tape, init};
 
     let tape: Tape<f32> = Tape::new();
     let weights = tape.parameter(init::xavier(3)(&Shape::new([64, 64])));
@@ -7,7 +7,7 @@
     let loss = batch.matmul(weights).tanh().sum();
     let adjoints = tape.differentiate(loss, [weights]);
     let network = tape.into_network();
-    let plan = network.entry(adjoints.roots()).lower();
+    let plan = network.entry(adjoints.roots()).lower(Numerics::Fast);
 
     // Wrap any region: the tally says which backend served each formula.
     let (_, services) = Backend::tallied(|| plan.forward(&network.parameters(), []));

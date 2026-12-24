@@ -2,8 +2,7 @@ use crate::graph::{Network, Parameters, Symbol};
 use crate::{Element, Numerics, Plan, Run, Tensor};
 
 /// A function exported from a network: the declared reading — roots,
-/// observes, memory posture — that every executor takes, and the
-/// numerics posture of the plans it lowers to.
+/// observes, memory posture — that every executor takes.
 ///
 /// The entry names its roots (what must be computed — a loss, a
 /// logits head, recorded gradient symbols; no root is special), the
@@ -26,24 +25,32 @@ use crate::{Element, Numerics, Plan, Run, Tensor};
 /// reopens, and [`Network::compile`](crate::Network::compile) binds
 /// one late.
 ///
-/// The four fields are the declaration itself, public to read: a
+/// An entry says what to read, never how faithfully to run it. The
+/// numerics posture is an argument of
+/// [`lower`](crate::BoundEntry::lower) and
+/// [`Network::compile`](crate::Network::compile), stated where a
+/// plan is made, and the interpreter takes none. So one entry lowers
+/// under either posture, and a stored entry carries no execution
+/// choice.
+///
+/// The three fields are the declaration itself, public to read: a
 /// display or an external tool walks them directly. The builder
 /// methods remain the construction road — [`Entry::roots()`] to
-/// open, then chained `observe`, `backward`, and `numerics` —
-/// converting through `Into<Symbol>` as they go.
+/// open, then chained `observe` and `backward` — converting through
+/// `Into<Symbol>` as they go.
 ///
 /// # Examples
 /// ```
-/// # use topos::Tape;
+/// # use topos::{Numerics, Tape};
 /// # let tape = Tape::new();
 /// # let weight = tape.parameter(1.0_f64);
 /// # let loss = (weight * weight).sum().symbol();
 /// # let network = tape.into_network();
 /// // Pure inference: a forward-only plan over one root.
-/// let inference = network.entry([loss]).lower();
+/// let inference = network.entry([loss]).lower(Numerics::Fast);
 ///
 /// // Engine training: run buffers retain what `backward` reads.
-/// let training = network.entry([loss]).backward().lower();
+/// let training = network.entry([loss]).backward().lower(Numerics::Fast);
 /// assert!(!inference.can_backward());
 /// assert!(training.can_backward());
 /// ```
@@ -58,9 +65,6 @@ pub struct Entry {
     /// Whether run buffers retain what the engine reverse scan
     /// reads.
     pub backward: bool,
-    /// The numerics posture a lowered plan's runs execute under.
-    /// The interpreter is the oracle and takes none.
-    pub numerics: Numerics,
 }
 
 impl Entry {
@@ -71,7 +75,6 @@ impl Entry {
             roots: roots.into_iter().map(Into::into).collect(),
             observe: Vec::new(),
             backward: false,
-            numerics: Numerics::Fast,
         }
     }
 
@@ -101,21 +104,6 @@ impl Entry {
     /// procedural use.
     pub fn backward(mut self) -> Self {
         self.backward = true;
-        self
-    }
-
-    /// Chooses the numerics posture of the plan's runs.
-    /// [`Numerics::Fast`] — the default — engages the compiled backend
-    /// chain: hardware kernels above their cost thresholds, and in
-    /// every build the crate's own vector kernels for `exp` and
-    /// `tanh` maps. [`Numerics::Exact`] makes the chain decline every
-    /// task, so runs compute on the built-in reference paths, the
-    /// interpreter's bits in every build. Reordering float math is always this labeled choice,
-    /// never a silent effect of a feature flag — and an `Exact` and a
-    /// `Fast` plan over the same network make the two results
-    /// comparable in one process.
-    pub fn numerics(mut self, numerics: Numerics) -> Self {
-        self.numerics = numerics;
         self
     }
 }
@@ -152,12 +140,6 @@ impl<'network, E: Element> BoundEntry<'network, E> {
         self
     }
 
-    /// Chooses the numerics posture, exactly as [`Entry::numerics()`].
-    pub fn numerics(mut self, numerics: Numerics) -> Self {
-        self.entry = self.entry.numerics(numerics);
-        self
-    }
-
     /// Interprets the entry: evaluates the declared results' ancestor
     /// closure with `feeds` bound to declared inputs for this run
     /// only. Values outside the closure hold placeholders, and reads
@@ -166,8 +148,7 @@ impl<'network, E: Element> BoundEntry<'network, E> {
     /// This is the oracle over the declared closure, as
     /// [`Network::forward`](crate::Network::forward) is the oracle
     /// over the whole spec. It takes no posture: it computes the
-    /// reference bits in every build, whatever posture the entry
-    /// names for its plans. Speed is a plan affair:
+    /// reference bits in every build. Speed is a plan affair:
     /// [`lower`](BoundEntry::lower) the entry.
     ///
     /// # Panics
@@ -183,12 +164,28 @@ impl<'network, E: Element> BoundEntry<'network, E> {
 
     /// Lowers the entry into a compiled [`Plan`]: the same declared
     /// reading, derived into a schedule with keep-set, liveness, and
-    /// pattern election.
+    /// pattern election, whose runs execute under `numerics`.
+    ///
+    /// The posture is the claim the plan makes about the
+    /// interpreter's bits, so it is stated here, where the plan is
+    /// made, and it has no default. [`Numerics::Exact`] holds every
+    /// run to the reference bits: the backend chain declines every
+    /// task. [`Numerics::Fast`] engages the compiled backend chain:
+    /// hardware kernels above their cost thresholds, and in every
+    /// build the crate's own vector kernels for `exp` and `tanh`
+    /// maps. Reordering float math is always this labeled choice,
+    /// never a silent effect of a feature flag. One entry lowers
+    /// both ways, which makes the two results comparable in one
+    /// process.
+    ///
+    /// # Parameters
+    /// - `numerics`: The posture every run of the plan executes
+    ///   under.
     ///
     /// # Panics
     /// Panics if a declared symbol does not resolve in the network.
-    pub fn lower(&self) -> Plan<E> {
-        self.network.compile(self.entry.clone())
+    pub fn lower(&self, numerics: Numerics) -> Plan<E> {
+        self.network.compile(self.entry.clone(), numerics)
     }
 
     /// Returns the declared reading this bound entry carries: the

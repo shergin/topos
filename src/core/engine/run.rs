@@ -413,9 +413,8 @@ impl<E: Element> Network<E> {
     /// expression entirely — the first rung of the lowering ladder,
     /// applied without any plan object.
     ///
-    /// Like `forward` it is the oracle, so it runs under
-    /// [`Numerics::Exact`] whatever posture the entry names for its
-    /// plans.
+    /// Like `forward` it is the oracle, so it takes no posture and
+    /// runs under [`Numerics::Exact`].
     pub(crate) fn interpret_entry(
         &self,
         entry: &Entry,

@@ -23,13 +23,16 @@ use super::coverage::Fidelity;
 /// of a buffer — an activation, a softmax, a cross-entropy — and
 /// agree bit for bit everywhere else.
 ///
-/// The posture is a value, not a build flag: it rides an
-/// [`Entry`](crate::Entry) onto the runs of the plan it lowers to,
-/// so an exact oracle result and a fast result are comparable in
-/// one process. The default, for entries and for host-side payload
-/// calls outside any run, is `Fast`: enabling a backend feature
-/// keeps meaning "use it", and features change speed, never
-/// behavior classes. The interpreter consults no default:
+/// The posture is a value, not a build flag: it is the argument of
+/// [`BoundEntry::lower`](crate::BoundEntry::lower) and
+/// [`Network::compile`](crate::Network::compile), stored in the plan
+/// and installed for each of its runs, so an exact result and a fast
+/// result of one entry are comparable in one process. A plan has no
+/// default posture: the two would silently answer different numbers,
+/// so the caller states which one where the plan is made. A
+/// host-side payload call outside any run cannot take an argument;
+/// it runs under `Fast` unless [`Numerics::exactly`] scopes it. The
+/// interpreter takes no posture at all:
 /// [`Network::forward`](crate::Network::forward) and
 /// [`BoundEntry::interpret`](crate::BoundEntry::interpret) are the
 /// oracle and always run `Exact`, so their bits are the same in

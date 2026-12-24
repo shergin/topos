@@ -1,5 +1,5 @@
 {
-    use topos::{Tape, Tensor};
+    use topos::{Numerics, Tape, Tensor};
 
     let tape: Tape<f32> = Tape::new();
     let weights = tape.parameter(Tensor::new([2, 2], [0.5_f32, -0.25, 0.25, 0.4]));
@@ -11,7 +11,7 @@
 
     // `backward()` is a memory posture: runs keep what the engine scan
     // will reread, so `Run::backward` still works on a plan's run.
-    let plan = network.entry([loss]).backward().lower();
+    let plan = network.entry([loss]).backward().lower(Numerics::Fast);
     let run = plan.forward(&network.parameters(), []);
     let gradients = run.backward(loss);
     let mut text = plan.describe();

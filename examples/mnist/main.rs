@@ -21,8 +21,8 @@ mod dataset;
 use std::time::Instant;
 
 use topos::{
-    Conv2d, Linear, Module, Parameters, Plan, Shape, Symbol, Tape, Tensor, Value, cross_entropy,
-    init, max_pool,
+    Conv2d, Linear, Module, Numerics, Parameters, Plan, Shape, Symbol, Tape, Tensor, Value,
+    cross_entropy, init, max_pool,
 };
 
 use chart::loss_chart;
@@ -182,8 +182,8 @@ fn main() {
     // `backward` reads; the probe plan frees as it goes. The
     // `mnist_grading` example measures this route against recorded
     // gradients.
-    let training_plan = network.entry([loss]).backward().lower();
-    let probe_plan = network.entry([probe_logits]).lower();
+    let training_plan = network.entry([loss]).backward().lower(Numerics::Fast);
+    let probe_plan = network.entry([probe_logits]).lower(Numerics::Fast);
     for line in training_plan.describe().lines().filter(|line| {
         line.starts_with("plan:") || line.starts_with("live volume:") || line.starts_with("fused")
     }) {

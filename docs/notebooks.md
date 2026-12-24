@@ -114,7 +114,7 @@ of dumping `Debug`:
 | `Field` | one Euclidean norm per node, along the tape |
 | `Run` | the same profile for a forward pass |
 | `Adjoints` | each `wrt → gradient` pair |
-| `Entry` | roots, observes, memory posture, numerics |
+| `Entry` | roots, observes, memory posture |
 | `Symbol` | what it is, and how to read through it |
 
 Each card is a `to_html` string plus `evcxr_display`, so output

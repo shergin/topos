@@ -444,7 +444,7 @@ fn a_composed_loss_closes_through_a_plan() {
     let loss = loss.symbol();
     let network = tape.into_network();
     let parameters = network.parameters();
-    let plan = network.compile(Entry::roots(adjoints.roots()));
+    let plan = network.compile(Entry::roots(adjoints.roots()), Numerics::Fast);
     let planned = plan.forward(&parameters, []);
     let engine = network.forward(&parameters, []).backward(loss);
     for &(target, gradient) in adjoints.pairs() {
@@ -607,13 +607,12 @@ fn train_both_routes(numerics: Numerics) {
     let engine_plan = engine_network
         .entry([engine_loss])
         .backward()
-        .numerics(numerics)
-        .lower();
+        .lower(numerics);
     let recorded_tape = Tape::new();
     let (recorded_x, recorded_params, recorded_loss) = build(&recorded_tape);
     let adjoints = recorded_tape.differentiate(recorded_loss, recorded_params.iter().copied());
     let recorded_network = recorded_tape.into_network();
-    let plan = recorded_network.compile(Entry::roots(adjoints.roots()).numerics(numerics));
+    let plan = recorded_network.compile(Entry::roots(adjoints.roots()), numerics);
 
     let mut engine_state = engine_network.parameters();
     let mut recorded_state = recorded_network.parameters();

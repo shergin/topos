@@ -2,7 +2,7 @@
     use std::f32::consts::PI;
 
     use malevich::{Cells, Plot, Points};
-    use topos::{Activation, Mlp, Module, Shape, Tape, Tensor, init};
+    use topos::{Activation, Mlp, Module, Numerics, Shape, Tape, Tensor, init};
 
     // Two interleaved half-moons of a hundred noisy points each.
     let noise: Tensor<f32> = init::normal(5, 0.1)(&Shape::new([200, 2]));
@@ -49,7 +49,7 @@
     let surface = mlp.express(tape.input(Tensor::new([columns * rows, 2], centers))).symbol();
     let network = tape.into_network();
 
-    let plan = network.entry(adjoints.roots()).lower();
+    let plan = network.entry(adjoints.roots()).lower(Numerics::Fast);
     let learning_rate = Tensor::from(0.0003_f32);
     let mut parameters = network.parameters();
     for _ in 0..2000 {

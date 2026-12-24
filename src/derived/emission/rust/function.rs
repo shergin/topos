@@ -745,8 +745,8 @@ impl<E: Element> Plan<E> {
     /// plan every map is the element's exact method and the function
     /// computes the bits of
     /// [`Network::forward`](crate::Network::forward). From a
-    /// [`Fast`](crate::Numerics::Fast) plan, the default, every map
-    /// is the element's [`fast`](crate::Elementary::fast) reading:
+    /// [`Fast`](crate::Numerics::Fast) plan every map is the
+    /// element's [`fast`](crate::Elementary::fast) reading:
     /// `exp` and `tanh` vectorize inside the function's own loops,
     /// within two units in the last place of the exact result, and
     /// a function with no `exp` or `tanh` still computes the

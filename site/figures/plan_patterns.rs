@@ -1,5 +1,5 @@
 {
-    use topos::{Shape, Tape, Tensor, conv2d, init, max_pool};
+    use topos::{Numerics, Shape, Tape, Tensor, conv2d, init, max_pool};
 
     let tape: Tape<f32> = Tape::new();
     let image = tape.input(init::normal(1, 1.0)(&Shape::new([1, 1, 6, 6])));
@@ -10,7 +10,7 @@
     let loss = pooled.sum().symbol();
     let network = tape.into_network();
 
-    let plan = network.entry([loss]).lower();
+    let plan = network.entry([loss]).lower(Numerics::Fast);
     let mut elected: Vec<String> = plan
         .patterns()
         .iter()

@@ -99,7 +99,7 @@ fn plans() -> Vec<Figure> {
         "plan_backward" => ("The engine-backward posture: buffers are retained so `Run::backward` can still scan them. The column says what the analysis *could* release, and the summary reports the retain-all total a run actually holds.", card(72, 16)),
         "plan_live" => ("Live volume along the walkthrough's training plan: the loss, its gradient, and one observed interior. The curve climbs while the forward values are still needed and falls as the chain rule frees them.", card(72, 14)),
         "plan_patterns" => ("A convolution and a max-pool, planned. The catalog found the windowed product and the window reduction it knows, elected them, and the interiors of each match print as `fused`.", card(72, 16)),
-        "plan_exact_fast" => ("Three losses from one graph: the interpreter, an `Exact` plan, and the default `Fast` plan. The first two are asserted equal in every build; the third differs only where a backend served and reordered a sum.", card(72, 16)),
+        "plan_exact_fast" => ("Three losses from one graph: the interpreter, an `Exact` plan, and a `Fast` plan. The first two are asserted equal in every build; the third differs only where a backend served and reordered a sum.", card(72, 16)),
     ]
 }
 

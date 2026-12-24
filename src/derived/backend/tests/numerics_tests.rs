@@ -67,8 +67,7 @@ fn exact_digests<E: Element>(
     let plan = network
         .entry([loss])
         .observe([product, activated])
-        .numerics(Numerics::Exact)
-        .lower();
+        .lower(Numerics::Exact);
     let ((forward, planned), services) = Backend::tallied(|| {
         (
             network.forward(&parameters, []),

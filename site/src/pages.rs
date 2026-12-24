@@ -176,7 +176,7 @@ pub const SECTIONS: &[Section] = &[
                         ),
                         (
                             "## Fast and exact",
-                            "{{figure plan_exact_fast | Three losses from one graph: the interpreter, an `Exact` plan, and the default `Fast` plan. In a build with no backend all three agree bit for bit; the assertion between the first two holds in every build.}}",
+                            "{{figure plan_exact_fast | Three losses from one graph: the interpreter, an `Exact` plan, and a `Fast` plan. In a build with no backend all three agree bit for bit; the assertion between the first two holds in every build.}}",
                         ),
                     ],
                 ),
@@ -189,7 +189,7 @@ pub const SECTIONS: &[Section] = &[
                     "docs/notebooks.md",
                     &[(
                         "## Cell output",
-                        "{{figure card_network nocode | A `Network` at the end of a cell: the spec dump, exactly as `describe` prints it, in the card the notebook shows. Every card on this page is the HTML `to_html` emitted, embedded as is.}}\n\n{{figure card_plan nocode | A `Plan`: the schedule, then the live volume along it.}}\n\n{{figure card_tensor nocode | A `Tensor` small enough to print exactly, shaded by value.}}\n\n{{figure card_field nocode | A `Field` of gradients: one Euclidean norm per node, along the tape. A vanishing or exploding region is a shape, not a number to hunt for.}}\n\n{{figure card_parameters nocode | `Parameters`: each slot's shape, and the value when it is a scalar.}}\n\n{{figure card_adjoints nocode | `Adjoints`: the target and each `wrt → gradient` pair.}}\n\n{{figure card_entry nocode | An `Entry`: roots, observes, memory posture, numerics.}}",
+                        "{{figure card_network nocode | A `Network` at the end of a cell: the spec dump, exactly as `describe` prints it, in the card the notebook shows. Every card on this page is the HTML `to_html` emitted, embedded as is.}}\n\n{{figure card_plan nocode | A `Plan`: the schedule, then the live volume along it.}}\n\n{{figure card_tensor nocode | A `Tensor` small enough to print exactly, shaded by value.}}\n\n{{figure card_field nocode | A `Field` of gradients: one Euclidean norm per node, along the tape. A vanishing or exploding region is a shape, not a number to hunt for.}}\n\n{{figure card_parameters nocode | `Parameters`: each slot's shape, and the value when it is a scalar.}}\n\n{{figure card_adjoints nocode | `Adjoints`: the target and each `wrt → gradient` pair.}}\n\n{{figure card_entry nocode | An `Entry`: roots, observes, memory posture.}}",
                     )],
                 ),
             ),

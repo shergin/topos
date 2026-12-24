@@ -1,6 +1,6 @@
 {
     use malevich::{Line, Plot, Points};
-    use topos::{Activation, Mlp, Module, Shape, Tape, Tensor, init};
+    use topos::{Activation, Mlp, Module, Numerics, Shape, Tape, Tensor, init};
 
     let features: Tensor<f32> = init::uniform(3, 3.0)(&Shape::new([96, 1]));
     let noise: Tensor<f32> = init::normal(5, 0.1)(&Shape::new([96, 1]));
@@ -17,7 +17,7 @@
     let (input, predicted) = (input.symbol(), predicted.symbol());
     let network = tape.into_network();
 
-    let plan = network.entry(adjoints.roots()).lower();
+    let plan = network.entry(adjoints.roots()).lower(Numerics::Fast);
     let learning_rate = Tensor::from(0.002_f32);
     let mut parameters = network.parameters();
     for _ in 0..1500 {

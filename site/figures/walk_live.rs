@@ -1,6 +1,6 @@
 {
     use malevich::{Line, LineStyle, Plot, Rule};
-    use topos::{Tape, Tensor};
+    use topos::{Numerics, Tape, Tensor};
 
     let tape: Tape<f32> = Tape::new();
     let weights = tape.parameter(Tensor::new([2, 2], [0.5_f32, -0.25, 0.25, 0.4]));
@@ -11,7 +11,7 @@
     let hidden = hidden.symbol();
     let network = tape.into_network();
 
-    let plan = network.entry(adjoints.roots()).observe([hidden]).lower();
+    let plan = network.entry(adjoints.roots()).observe([hidden]).lower(Numerics::Fast);
     let live: Vec<f64> = plan.live_series().iter().map(|&elements| elements as f64).collect();
     let peak = live.iter().copied().fold(0.0, f64::max);
     show::plot(
