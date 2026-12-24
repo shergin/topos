@@ -279,10 +279,6 @@ the ones topos loses, are in
   `cuda` backend is experimental and unmeasured on NVIDIA hardware.
 - **Not 1.0.** The API still moves.
 
-If you need broad coverage, use a general framework such as
-[Burn](https://github.com/tracel-ai/burn) or
-[Candle](https://github.com/huggingface/candle).
-
 ## Install
 
 ```sh
