@@ -103,7 +103,9 @@ The format is based on [Keep a Changelog], and this project adheres to
   `Entry::numerics` field and the `Entry::numerics` and
   `BoundEntry::numerics` builder methods are removed; an entry says
   what to read, not how exactly to compute it, and its notebook card
-  no longer shows a posture. To migrate, `.numerics(p).lower()`
+  no longer shows a posture. `Numerics` no longer implements
+  `Default`, so the posture is always named, never
+  `Numerics::default()`. To migrate, `.numerics(p).lower()`
   becomes `.lower(p)`. A bare `.lower()` must choose:
   `Numerics::Fast` keeps what that call computed before this change,
   and `Numerics::Exact` asks for the interpreter's bits.

@@ -37,7 +37,11 @@ use super::coverage::Fidelity;
 /// [`BoundEntry::interpret`](crate::BoundEntry::interpret) are the
 /// oracle and always run `Exact`, so their bits are the same in
 /// every build.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+///
+/// The type has no `Default` on purpose. A default is acceptable
+/// when a wrong guess fails loudly, and a wrong posture does not: it
+/// silently answers different numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Numerics {
     /// Only bit-certified kernels serve: the reference bits, the
     /// same in every build.
@@ -45,7 +49,6 @@ pub enum Numerics {
     /// The compiled backend chain: hardware kernels above their cost
     /// thresholds, and the crate's own vector kernels for `exp` and
     /// `tanh` maps in every build.
-    #[default]
     Fast,
 }
 
