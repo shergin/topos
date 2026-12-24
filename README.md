@@ -1,31 +1,168 @@
 # topos
 
-An autodiff compiler stack in Rust. Record a graph, inspect
-it, differentiate it, compile it, emit it. The spec is an immutable
-value and the state is yours. The network never moves; a training
-step is a pure data transform of caller-owned parameters.
+**The ML compiler that shows its work.**
 
-The interpreter is the executable spec; everything faster must
-match it, bit for bit by default. The stack stays small enough to
-read. Every result is provable.
+Topos is a small machine-learning library for Rust. You write a model
+once. Topos runs it, differentiates it, and trains it, and prints every
+stage on the way. When you are done, it writes the model out as an
+ordinary Rust function.
 
-A typical compiler rewrites the program until it can run. Topos
-does not. The tape is written once; everything after it is a named
-way of reading the same spec. Fusion is an offer, not a rewrite.
-Emission writes the plan as text for an industrial backend — a
-sibling of `describe`, not a second compiler.
+- **Read it.** The model, its gradient, and the schedule each print as
+  a numbered list you can follow line by line.
+- **Check it.** A plain, slow interpreter defines the right answer. Ask
+  for `Exact` and every faster path must return the same bits. The
+  default, `Fast`, says how far it may drift.
+- **Ship it.** `plan.emit_rust("score")` writes a small model as one
+  function over fixed-size arrays: 205 ns a call and no allocations
+  for a 32-64-32-1 network on an M1 Pro.
 
-The site at <https://shergin.github.io/topos/> reads the whole stack
-with every plate produced by the crate: the spec, its derivative, a
-plan, the StableHLO, a live playground, and every example with its
-output.
+Pure Rust by default, with no `unsafe` of its own. Nothing to install
+but the crate.
 
-The design is in [`docs/vision.md`](docs/vision.md). Constraints
-it assumes live in [`docs/principles/`](docs/principles/).
-Decisions and what they opened live in
-[`docs/openings/`](docs/openings/).
+[Site](https://shergin.github.io/topos/) |
+[Playground](https://shergin.github.io/topos/playground/) |
+[API docs](https://docs.rs/topos) |
+[Walkthrough](examples/walkthrough.rs)
 
-## Record and train
+## Read it
+
+Writing a model records it on a *tape*: a list of operations, one line
+each, in the order you wrote them.
+
+```rust
+use topos::{Tape, Tensor};
+
+let tape: Tape<f32> = Tape::new();
+let weights = tape.parameter(Tensor::new([2, 2], [0.5, -0.25, 0.25, 0.4]));
+let input = tape.input(Tensor::new([1, 2], [1.0, 2.0]));
+let hidden = input.matmul(weights).tanh();
+let loss = (hidden * hidden).sum();
+
+print!("{}", tape.describe());
+```
+
+```text
+   0  Parameter                         [2, 2]
+   1  Input                             [1, 2]
+   2  MatMul         1, 0               [1, 2]
+   3  Tanh           2                  [1, 2]
+   4  Mul            3, 3               [1, 2]
+   5  Sum            4                  []
+tape: 6 nodes, 1 parameter, 1 input
+```
+
+Each line is a number, an operation, the lines it reads, and a shape.
+Shapes are checked as each line is written, so a mismatch panics at
+the expression that caused it.
+
+The *gradient* says how much the loss moves when each weight moves;
+training follows it downhill. Here it is not a hidden mechanism.
+`tape.differentiate(loss, [weights])` appends 23 more lines to the
+same list, and changes none of the first six. A *plan* is the
+schedule for running the list: what to compute, what to keep, and
+when each value is freed. It prints the same way.
+
+`cargo run --example walkthrough` prints all of it for this graph. The
+[playground](https://shergin.github.io/topos/playground/) does the
+same in your browser, for a graph you type.
+
+## Check it
+
+The interpreter is the referee. `Network::forward` walks the list one
+operation at a time, is always exact, and gives the same bits in every
+build. Speed comes from plans, and a plan runs under one of two rules:
+
+- `Fast`, the default, may differ from the interpreter. In the default
+  build that happens only where a model takes an `exp` or a `tanh`
+  (a softmax contains one), by at most 2 ulp per operation. A ulp is
+  the gap between neighboring floats. A hardware backend also adds
+  its sums in its own order.
+- `Exact` gives the interpreter's bits back, in every build.
+
+```rust
+use topos::{Detach, Numerics, Tape};
+
+let (network, [output]) = Tape::record(|tape| {
+    let weight = tape.parameter(0.5_f32);
+    let input = tape.input(3.0);
+    [(input * weight).tanh()].detach()
+});
+let parameters = network.parameters();
+let plan = network.entry([output]).numerics(Numerics::Exact).lower();
+
+let referee = network.forward(&parameters, []);
+let run = plan.forward(&parameters, []);
+assert_eq!(
+    run.of(output).scalar().to_bits(),
+    referee.of(output).scalar().to_bits(),
+);
+```
+
+The test suite, over a thousand tests, makes the same comparison for
+plans and for emitted functions.
+
+Checking has already caught something. Apple's experimental
+`jax-metal` plugin ran the GPT-2 module topos emits at 26 ms per
+token, and generated confident nonsense. That was provable, not a
+matter of taste: topos, XLA on the CPU, and the StableHLO reference
+interpreter agreed with each other, and the plugin did not. The
+[full story](examples/gpt2/README.md#the-metal-cautionary-tale) comes
+with the command to rerun it.
+
+## Ship it
+
+A small model does not need a runtime. It can be a function.
+
+1. **Generate.** Write the text of `plan.emit_rust("signal")` to a
+   `.rs` file and commit it. Your model is now something you can
+   `git diff`, open in an editor, and step through in a debugger.
+2. **Pack.** `include!` the file, and pack the weights once with
+   `plan.sources(&parameters)`. Pack again when the weights change.
+3. **Call.** One call per request, with plain arrays in and out.
+
+The generated signature, from
+[`examples/emit_rust/signal.rs`](examples/emit_rust/signal.rs), and
+the code that calls it:
+
+```rust,ignore
+pub fn signal<E: topos::Element + Copy>(
+    sources: &topos::Sources<E>,
+    input_0: &[E; 32],
+) -> [E; 1] {
+```
+
+```rust,ignore
+let sources = plan.sources(&parameters);
+let [score] = emitted::signal(&sources, &features);
+```
+
+On an Apple M1 Pro, in `f32`, one sample per call:
+
+| 32-64-32-1 ReLU network | time per call | heap allocations |
+|---|---|---|
+| `Plan::forward` | 2.35 µs | 32 |
+| emitted `signal` | 205 ns | 0 |
+
+`cargo run --release --example emit_rust` measures it on yours. The
+gap is the cost of walking the plan, not faster arithmetic, so it
+narrows as the model grows: a 128-256-128-1 network takes 6.4-6.6 µs
+against 3.9-4.0 µs.
+
+If the model's structure changes and the file does not, the first call
+panics instead of misreading the weights: the function carries a
+fingerprint of the plan it came from. Every operation can be emitted,
+including a recorded gradient, so the loss and gradients of a whole
+training step can be one function too (two unusual kinds of table
+lookup are refused with an error). Only small dense networks have been
+timed.
+
+When a model outgrows the process, `plan.emit_stablehlo()` writes the
+same plan as StableHLO, the text format that XLA compiles. Sometimes
+that is simply the better machine. XLA on the CPU runs a batch-8 CNN
+forward in 0.24 ms where topos with `accelerate` takes 2.6 ms, about
+eleven times faster. So topos hands the plan over instead of racing.
+
+## Train something
 
 ```rust
 use topos::{Detach, Tape, Tensor};
@@ -58,59 +195,134 @@ assert!((parameters.of(w).scalar() - 2.0).abs() < 1e-6);
 The graph is recorded once. Every step feeds a sample and steps
 the parameters. Training never touches the network.
 
-## Inspect, compile, emit
+## Use cases
 
-```rust
-use topos::{Detach, Tape};
+**A small model on a tight latency budget.** Some models are tiny and
+have to answer right now: a score for every market-data tick, a
+decision inside a control loop, a ranking in the hot path of a
+request. Offloading to a GPU does not help here. Submitting work to
+a GPU and waiting for the answer has a fixed cost, about 100 µs on
+the M1 Pro these numbers come from, and the emitted function above
+answers some 500 times in that span. Topos's own
+[GPU backend](src/derived/backend/metal/kernels/mod.rs) acts on it:
+it declines any matrix product below a size threshold, and in the
+MNIST example that is every one of them.
 
-let (network, [loss]) = Tape::record(|tape| {
-    let w = tape.parameter(1.0_f64);
-    [w * w].detach()
-});
+What such a task needs is small, optimized CPU code, and that is what
+`emit_rust` writes: one function with the shapes as constants and
+every value on the stack. Nothing in the call can wait on an
+allocator, a driver, or a queue (very wide matrices are the one
+exception, [below](#what-it-is-not)). Emitted from an `Exact` plan, it
+returns the interpreter's bits, so a replay or a backtest reproduces
+the live decision exactly.
 
-println!("{}", network.describe());
-let plan = network.entry([loss]).lower();
-println!("{}", plan.emit_stablehlo().expect("every operation lowers"));
-```
+**Learning how autodiff and an ML compiler work.** Every stage prints,
+so you can read what the chain rule did instead of taking it on faith.
+[`examples/makemore/`](examples/makemore/) follows Karpathy's course
+from a bigram table to a transformer. The playground needs only a
+browser tab.
 
-Two rustdoc maps, nothing moves:
-[`topos::model`](https://docs.rs/topos/latest/topos/model/index.html)
-to train,
-[`topos::compiler`](https://docs.rs/topos/latest/topos/compiler/index.html)
-to inspect and emit.
+**A model inside a Rust program.** The default build is pure Rust with
+a small dependency tree, and it compiles to WebAssembly: the
+playground is topos itself. One binary can train a model and serve it,
+with no export step and no Python. GPT-2 (124M) generates in-process
+at about 18 ms per token on an M1 Pro with the `accelerate` feature.
 
-## As a dependency
+**Experiments you can reproduce.** Seeded runs replay exactly, so
+checking a rerun is comparing a checksum. A new number type
+([`dual`](examples/dual.rs), [`element_seam`](examples/element_seam.rs)),
+a new way to differentiate ([`forward_mode`](examples/forward_mode.rs)),
+or your own optimizer plugs in through the public API and is graded
+against the interpreter. Adam and Muon are built in, with no special
+standing.
+
+**A front door to a bigger runtime.** Record and debug in Rust, where
+you can print everything, then hand the plan to XLA.
+[`mlp_emitted`](examples/makemore/mlp_emitted.rs) runs its training
+steps that way and grades the losses against topos's own;
+[`gpt2`](examples/gpt2/) can generate its text that way.
+
+## Numbers
+
+All of these come from one Apple M1 Pro. They are a snapshot, not a
+promise; run them on your machine.
+
+| what | result | reproduce |
+|---|---|---|
+| emitted 32-64-32-1 network, `f32` | 205 ns per call, 0 allocations | `cargo run --release --example emit_rust` |
+| `exp`, `f32`, against `libm` | 0.85 ns per element, 3.7-5.6x faster, within 2 ulp | measured in [Fast and exact](docs/acceleration.md#fast-and-exact) |
+| `tanh`, `f32`, against `libm` | 1.3 ns per element, 6.1-6.7x faster, within 2 ulp | the same table; `cargo bench --bench elementwise -- tanh` for the time |
+| matrix product, `f32`, default build | 25-33 GFLOP/s | `cargo bench --bench gemm -- square` |
+| the same with `accelerate` | 1.6 TFLOP/s | `cargo bench --features accelerate --bench gemm -- square` |
+| GPT-2 (124M) with `accelerate` | 18 ms per token | `cargo run --release --features accelerate --example gpt2` (downloads 548 MB once) |
+
+The matrix products are 512- to 2048-square. More tables, including
+the ones topos loses, are in
+[`docs/acceleration.md`](docs/acceleration.md).
+
+## What it is not
+
+- **Not a PyTorch replacement.** The set of operations is closed.
+  There is no plugin system and no race for coverage.
+- **Not dynamic.** Shapes are fixed when the graph is recorded. A
+  different shape is a different recording.
+- **Not a big-model runner.** The [Llama 2 7B example](examples/llama/)
+  loads and runs, at 7-8 seconds per token, because it re-runs its
+  whole window for each one. It is there to check the graph.
+- **Not for emitting large models as Rust.** An emitted function keeps
+  every value on the stack, and a large model can overflow it. A
+  matrix product whose right operand has rows wider than 4 KiB (1024
+  `f32` columns) also allocates one row on the heap.
+- **Not measured everywhere.** The timings are from one M1 Pro. On x86
+  the `exp` and `tanh` loops were read in assembly, not timed. The
+  `cuda` backend is experimental and unmeasured on NVIDIA hardware.
+- **Not 1.0.** The API still moves.
+
+If you need broad coverage, use a general framework such as
+[Burn](https://github.com/tracel-ai/burn) or
+[Candle](https://github.com/huggingface/candle).
+
+## Install
 
 ```sh
 cargo add topos
 ```
 
-Rust 1.88 or newer.
+Rust 1.88 or newer. The default build is pure Rust, and the crate
+forbids `unsafe` in it. The opt-in features `accelerate`, `simd`,
+`metal`, and `cuda` change speed, not which programs you can write;
+[`docs/acceleration.md`](docs/acceleration.md) says which one to pick.
 
-Write networks, losses, optimizers, and element types against the
-public surface. A hand-rolled layer behaves identically to a
-facade; a custom optimizer has the same standing as Adam. The
-opcode set, fusions, and backends stay in the crate — the core is
-closed on purpose.
-
-Opt-in backends (`accelerate`, `simd`, `metal`, `cuda`) are
-documented in [`docs/acceleration.md`](docs/acceleration.md).
-Vocabulary: [`docs/terminology.md`](docs/terminology.md).
-Notebooks: [`docs/notebooks.md`](docs/notebooks.md). API:
-[docs.rs/topos](https://docs.rs/topos).
+`emit_rust` and the fast `exp` and `tanh` are newer than the published
+0.13.2. Until the next release, get them with
+`cargo add topos --git https://github.com/shergin/topos`.
 
 ## Examples
 
 [`examples/`](examples/) runs from a scalar chain to a transformer:
 
-- [`walkthrough`](examples/walkthrough.rs) — the whole stack on one
-  graph: spec, gradient, plan, StableHLO, and the runs that must agree
+- [`walkthrough`](examples/walkthrough.rs) — one graph, every stage
+- [`emit_rust`](examples/emit_rust.rs) — a network as a Rust function
 - [`gradient_descent`](examples/gradient_descent.rs) — one spec, many states
-- [`makemore/`](examples/makemore/) — Karpathy's classroom, through
-  facades, compiled plans, and StableHLO
-- [`mnist/`](examples/mnist/) and [`cifar10/`](examples/cifar10/)
-- [`gpt2/`](examples/gpt2/) — 124M, recorded from the public op surface
-- [`llama/`](examples/llama/)
+- [`makemore/`](examples/makemore/) — Karpathy's course, bigram to transformer
+- [`mnist/`](examples/mnist/) and [`cifar10/`](examples/cifar10/) — images
+- [`gpt2/`](examples/gpt2/) — 124M, resident in the process
+- [`llama/`](examples/llama/) — TinyLlama 1.1B and Llama 2 7B
+
+## Design
+
+The tape is written once and never rewritten. Running,
+differentiating, scheduling, and emitting are each a named way of
+reading the same list. Layers and optimizers are built on the public
+API alone, so one you write yourself has the same standing as a
+built-in. The core is closed on purpose: that is what keeps it small
+enough to read.
+
+The reasoning is in [`docs/vision.md`](docs/vision.md), the
+constraints in [`docs/principles/`](docs/principles/), and the
+decisions and what they opened in [`docs/openings/`](docs/openings/).
+There is also a [vocabulary](docs/terminology.md) and a guide to
+[notebooks](docs/notebooks.md).
 
 ## The name
 
