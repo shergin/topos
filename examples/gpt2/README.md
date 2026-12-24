@@ -144,8 +144,7 @@ a row copy from the table, like makemore's context assembly — so
 the plan's input is the embedded window and the vocabulary-sized
 one-hot never crosses any boundary. The tied language-model head is
 the embedding table transposed, read through the module's typed
-accessor (the decode step spells it `(wte . row^T)^T`, so no run
-materializes the transposed table). Forward-only plans compiled
+accessor. Forward-only plans compiled
 once serve every step of every engine.
 
 Beside `express`, each struct records a one-token decode step

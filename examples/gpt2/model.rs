@@ -393,7 +393,7 @@ impl<E: Element> Gpt2<E> {
     /// Records the one-token decode step over the embedded `[1, embed]`
     /// row: the position row (gathered by the same one-hot that places
     /// the cache appends), the block stack over the caches, the final
-    /// norm.
+    /// norm, and the logits of the tied head.
     ///
     /// `caches` pairs each layer's key and value cache inputs in block
     /// order; the returned pairs are the updated caches in the same
@@ -407,16 +407,59 @@ impl<E: Element> Gpt2<E> {
         mask: Value<'tape, E>,
     ) -> (Value<'tape, E>, Vec<CachePair<'tape, E>>) {
         assert_eq!(caches.len(), self.blocks.len(), "one cache pair per block");
-        let positions = tape.resolve(self.positions);
-        let row = positions.narrow(0, 0, CONTEXT_LEN).gather(position);
-        let mut stream = embedded + row;
+        let mut stream = self.express_position(tape, embedded, position);
         let mut updated = Vec::with_capacity(caches.len());
-        for (block, &(keys, values)) in self.blocks.iter().zip(caches) {
-            let decoded = block.express_decode(tape, stream, keys, values, position, mask);
-            stream = decoded.output;
-            updated.push((decoded.keys, decoded.values));
+        for (layer, &pair) in caches.iter().enumerate() {
+            let (output, pair) = self.express_layer(tape, layer, stream, pair, position, mask);
+            stream = output;
+            updated.push(pair);
         }
-        (self.final_norm.express(stream), updated)
+        (self.express_logits(tape, stream), updated)
+    }
+
+    /// Records the decode step's way in: the embedded row plus the
+    /// position row the one-hot `position` gathers.
+    pub fn express_position<'tape>(
+        &self,
+        tape: &'tape Tape<E>,
+        embedded: Value<'tape, E>,
+        position: Value<'tape, E>,
+    ) -> Value<'tape, E> {
+        let positions = tape.resolve(self.positions);
+        embedded + positions.narrow(0, 0, CONTEXT_LEN).gather(position)
+    }
+
+    /// Records one block of the decode step alone: the stream row and
+    /// the block's caches in, the next stream row and the updated
+    /// caches out.
+    pub fn express_layer<'tape>(
+        &self,
+        tape: &'tape Tape<E>,
+        layer: usize,
+        stream: Value<'tape, E>,
+        (keys, values): CachePair<'tape, E>,
+        position: Value<'tape, E>,
+        mask: Value<'tape, E>,
+    ) -> (Value<'tape, E>, CachePair<'tape, E>) {
+        let decoded = self.blocks[layer].express_decode(tape, stream, keys, values, position, mask);
+        (decoded.output, (decoded.keys, decoded.values))
+    }
+
+    /// Records the decode step's way out: the final norm of the stream
+    /// row and the tied head.
+    ///
+    /// The head is spelled `row . wte^T`. The equal `(wte . row^T)^T`
+    /// is a product with a single output column, which the reference
+    /// kernel can only fold one dependent addition at a time; here the
+    /// vocabulary is the column axis and many logits fold side by side,
+    /// to the same bits in under half the time.
+    pub fn express_logits<'tape>(
+        &self,
+        tape: &'tape Tape<E>,
+        stream: Value<'tape, E>,
+    ) -> Value<'tape, E> {
+        let table = tape.resolve(self.embeddings);
+        self.final_norm.express(stream).matmul(table.transpose())
     }
 }
 

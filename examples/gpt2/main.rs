@@ -46,6 +46,7 @@
 //! run. Run with:
 //! `cargo run --release --features accelerate --example gpt2 -- "prompt" 40 xla`
 
+mod decode;
 mod model;
 mod tokenizer;
 mod weights;
@@ -58,6 +59,7 @@ use topos::{
     Bf16, Element, Emittable, Module, Numerics, Plan, Run, Symbol, Tape, Tensor, checkpoint,
 };
 
+use decode::{LayerCache, record_decode};
 use model::{CONTEXT_LEN, EMBED_DIM, Gpt2, VOCABULARY_LEN, load};
 use tokenizer::Tokenizer;
 use weights::{Weights, cached_text};
@@ -96,68 +98,6 @@ fn record<E: Element + From<f32> + 'static>(tape: &Tape<E>, model: &Gpt2<E>) -> 
         stream: embedded.symbol(),
         extraction: extraction.symbol(),
         logits: logits.symbol(),
-    }
-}
-
-/// One layer's cache symbols: the carried inputs and the updated
-/// outputs the run pairs them with.
-struct LayerCache {
-    keys_in: Symbol,
-    keys_out: Symbol,
-    values_in: Symbol,
-    values_out: Symbol,
-}
-
-/// The recorded decode step's feed and read symbols.
-struct Decoder {
-    stream: Symbol,
-    position: Symbol,
-    mask: Symbol,
-    logits: Symbol,
-    caches: Vec<LayerCache>,
-}
-
-/// Records the one-token decode step over `model`: the embedded row,
-/// the position one-hot (placing the cache appends and gathering the
-/// position row), the mask row, and the per-layer caches are per-run
-/// inputs. The logits are the tied head spelled `(wte . row^T)^T`, so
-/// no run materializes the transposed table.
-fn record_decode<E: Element + From<f32> + 'static>(tape: &Tape<E>, model: &Gpt2<E>) -> Decoder {
-    let zeros = |shape: [usize; 2]| Tensor::filled(shape, E::from(0.0));
-    let stream = tape.input(zeros([1, EMBED_DIM]));
-    let position = tape.input(Tensor::selection(vec![0], CONTEXT_LEN, E::from(1.0)));
-    let mask = tape.input(zeros([1, CONTEXT_LEN]));
-    let pairs: Vec<_> = (0..model.layers())
-        .map(|_| {
-            (
-                tape.input(zeros([CONTEXT_LEN, EMBED_DIM])),
-                tape.input(zeros([CONTEXT_LEN, EMBED_DIM])),
-            )
-        })
-        .collect();
-    let (last, updated) = model.express_decode(tape, stream, &pairs, position, mask);
-    let logits = tape
-        .resolve(model.embeddings())
-        .matmul(last.transpose())
-        .transpose();
-    let caches = pairs
-        .iter()
-        .zip(&updated)
-        .map(
-            |((keys_in, values_in), (keys_out, values_out))| LayerCache {
-                keys_in: keys_in.symbol(),
-                keys_out: keys_out.symbol(),
-                values_in: values_in.symbol(),
-                values_out: values_out.symbol(),
-            },
-        )
-        .collect();
-    Decoder {
-        stream: stream.symbol(),
-        position: position.symbol(),
-        mask: mask.symbol(),
-        logits: logits.symbol(),
-        caches,
     }
 }
 
