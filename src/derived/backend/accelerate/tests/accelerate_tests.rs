@@ -1,7 +1,8 @@
 use std::ops::{Add, Mul};
 
 use crate::{
-    BatchNormTask, Elementary, GemmTask, MapOperation, Numerics, Shape, Tape, Tensor, init,
+    Backend, BatchNormTask, Elementary, Formula, GemmTask, MapOperation, Numerics, Precision,
+    Service, Shape, Tape, Tensor, init,
 };
 
 use super::{
@@ -321,11 +322,13 @@ fn tensor_maps_route_contiguous_buffers_and_fall_back_on_views() {
 
 #[test]
 fn training_runs_through_the_backend_end_to_end() {
-    // A batch-64 regression whose products sit above the threshold,
-    // so forward and backward (transposed views included) route
-    // through cblas against the real tape.
+    // A batch-64 regression whose products reach the threshold, the
+    // smallest of them exactly, so a `Fast` plan's forward and
+    // backward (transposed views included) route through cblas.
     let tape = Tape::new();
-    let inputs = tape.input(Tensor::filled([64, 8], 0.5_f64));
+    // A dense buffer: a constant fill has none, so a product with one
+    // is never offered to a backend.
+    let inputs = tape.input(Tensor::new([64, 8], vec![0.5_f64; 64 * 8]));
     let targets = tape.input(Tensor::filled([64, 1], 1.0_f64));
     let mut initializer = init::uniform(11, 0.3);
     let weights = tape.parameter(initializer(&Shape::new([8, 64])));
@@ -337,19 +340,36 @@ fn training_runs_through_the_backend_end_to_end() {
     let loss_symbol = loss.symbol();
 
     let network = tape.into_network();
+    let plan = network
+        .entry([loss_symbol])
+        .backward()
+        .lower(Numerics::Fast);
     let mut parameters = network.parameters();
     let mut last_loss = f64::INFINITY;
-    for _ in 0..50 {
-        let run = network.forward(&parameters, []);
-        last_loss = run.of(loss_symbol).scalar();
-        let gradients = run.backward(loss_symbol).parameters(&parameters);
-        parameters = parameters.step(&gradients, |weight, gradient| {
-            weight.clone() - Tensor::filled(gradient.shape(), 0.001) * gradient.clone()
-        });
-    }
+    let ((), services) = Backend::tallied(|| {
+        for _ in 0..50 {
+            let run = plan.forward(&parameters, []);
+            last_loss = run.of(loss_symbol).scalar();
+            let gradients = run.backward(loss_symbol).parameters(&parameters);
+            parameters = parameters.step(&gradients, |weight, gradient| {
+                weight.clone() - Tensor::filled(gradient.shape(), 0.001) * gradient.clone()
+            });
+        }
+    });
     assert!(
         last_loss < 1.0,
         "training through the backend did not converge: {last_loss}"
+    );
+    // Each step takes six products (two forward, four backward) and
+    // one `tanh` map, and the backend serves every one of them.
+    assert_eq!(
+        services,
+        [(Formula::Gemm, 6 * 50), (Formula::Map, 50)].map(|(formula, count)| Service {
+            formula,
+            precision: Precision::F64,
+            backend: Some(Backend::Accelerate),
+            count,
+        })
     );
 }
 

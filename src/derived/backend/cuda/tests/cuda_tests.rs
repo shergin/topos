@@ -1,7 +1,7 @@
 use std::ops::{Add, Mul};
 
 use crate::backend::operand::classify;
-use crate::{Differentiable, GemmTask, Shape, Tape, Tensor, init};
+use crate::{Backend, Formula, GemmTask, Numerics, Shape, Tape, Tensor, init};
 
 use super::context::{Context, SetupError};
 use super::{gemm, gemm_f32, gemm_f64, initialized};
@@ -259,13 +259,15 @@ fn repeated_products_answer_bitwise_identically() {
 #[test]
 fn training_runs_through_the_backend_end_to_end() {
     // A batch-512 regression whose hidden products sit above the
-    // flop threshold, so forward and backward (transposed views
-    // included) route through cuBLAS against the real tape; the
+    // flop threshold, so a `Fast` plan's forward and backward
+    // (transposed views included) route through cuBLAS; the
     // output layer is GEMV-shaped and exercises the mixed-routing
     // fallback in the same run.
     let Some(_context) = device() else { return };
     let tape = Tape::new();
-    let inputs = tape.input(Tensor::filled([512, 256], 0.5_f64));
+    // A dense buffer: a constant fill has none, so a product with one
+    // is never offered to a backend.
+    let inputs = tape.input(Tensor::new([512, 256], vec![0.5_f64; 512 * 256]));
     let targets = tape.input(Tensor::filled([512, 1], 1.0_f64));
     let mut initializer = init::uniform(11, 0.05);
     let weights = tape.parameter(initializer(&Shape::new([256, 128])));
@@ -277,22 +279,34 @@ fn training_runs_through_the_backend_end_to_end() {
     let loss_symbol = loss.symbol();
 
     let network = tape.into_network();
+    let plan = network
+        .entry([loss_symbol])
+        .backward()
+        .lower(Numerics::Fast);
     let mut parameters = network.parameters();
     let mut first_loss = None;
     let mut last_loss = f64::INFINITY;
-    for _ in 0..30 {
-        let run = network.forward(&parameters, []);
-        last_loss = run.of(loss_symbol).scalar();
-        first_loss.get_or_insert(last_loss);
-        let gradients = run.backward(loss_symbol).parameters(&parameters);
-        parameters = parameters.step(&gradients, |weight, gradient| {
-            weight.clone() - Tensor::filled(gradient.shape(), 0.0002) * gradient.clone()
-        });
-    }
+    let ((), services) = Backend::tallied(|| {
+        for _ in 0..30 {
+            let run = plan.forward(&parameters, []);
+            last_loss = run.of(loss_symbol).scalar();
+            first_loss.get_or_insert(last_loss);
+            let gradients = run.backward(loss_symbol).parameters(&parameters);
+            parameters = parameters.step(&gradients, |weight, gradient| {
+                weight.clone() - Tensor::filled(gradient.shape(), 0.0002) * gradient.clone()
+            });
+        }
+    });
     let first_loss = first_loss.expect("the loop ran");
     assert!(
         last_loss.is_finite() && last_loss < first_loss * 0.5,
         "training through the backend did not converge: {first_loss} -> {last_loss}"
+    );
+    assert!(
+        services.iter().any(|service| {
+            service.formula == Formula::Gemm && service.backend == Some(Backend::Cuda)
+        }),
+        "the backend served no product: {services:?}"
     );
 }
 

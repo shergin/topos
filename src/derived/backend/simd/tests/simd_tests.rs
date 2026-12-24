@@ -1,6 +1,6 @@
 use std::ops::{Add, Mul};
 
-use crate::{GemmTask, Shape, Tape, Tensor, init};
+use crate::{Backend, Formula, GemmTask, Numerics, Precision, Service, Shape, Tape, Tensor, init};
 
 use super::{executed_f32, executed_f64, gemm_f32, strides_for};
 
@@ -213,12 +213,14 @@ fn repeated_products_answer_bitwise_identically() {
 
 #[test]
 fn training_runs_through_the_backend_end_to_end() {
-    // A batch-64 regression whose products sit above the threshold,
-    // so forward and backward (transposed views included) route
-    // through the kernel against the real tape — on any platform,
-    // which is the point of this backend.
+    // A batch-64 regression whose products reach the threshold, the
+    // smallest of them exactly, so a `Fast` plan's forward and
+    // backward (transposed views included) route through the kernel
+    // on any platform, which is the point of this backend.
     let tape = Tape::new();
-    let inputs = tape.input(Tensor::filled([64, 8], 0.5_f64));
+    // A dense buffer: a constant fill has none, so a product with one
+    // is never offered to a backend.
+    let inputs = tape.input(Tensor::new([64, 8], vec![0.5_f64; 64 * 8]));
     let targets = tape.input(Tensor::filled([64, 1], 1.0_f64));
     let mut initializer = init::uniform(11, 0.3);
     let weights = tape.parameter(initializer(&Shape::new([8, 64])));
@@ -230,18 +232,46 @@ fn training_runs_through_the_backend_end_to_end() {
     let loss_symbol = loss.symbol();
 
     let network = tape.into_network();
+    let plan = network
+        .entry([loss_symbol])
+        .backward()
+        .lower(Numerics::Fast);
     let mut parameters = network.parameters();
     let mut last_loss = f64::INFINITY;
-    for _ in 0..50 {
-        let run = network.forward(&parameters, []);
-        last_loss = run.of(loss_symbol).scalar();
-        let gradients = run.backward(loss_symbol).parameters(&parameters);
-        parameters = parameters.step(&gradients, |weight, gradient| {
-            weight.clone() - Tensor::filled(gradient.shape(), 0.001) * gradient.clone()
-        });
-    }
+    let ((), services) = Backend::tallied(|| {
+        for _ in 0..50 {
+            let run = plan.forward(&parameters, []);
+            last_loss = run.of(loss_symbol).scalar();
+            let gradients = run.backward(loss_symbol).parameters(&parameters);
+            parameters = parameters.step(&gradients, |weight, gradient| {
+                weight.clone() - Tensor::filled(gradient.shape(), 0.001) * gradient.clone()
+            });
+        }
+    });
     assert!(
         last_loss < 1.0,
         "training through the backend did not converge: {last_loss}"
+    );
+    // Each step takes six products, two forward and four backward, and
+    // one server takes them all. `accelerate` stands ahead of this
+    // backend in the chain, so in a build where it is ready it is the
+    // one; everywhere else it is this kernel.
+    let server = if Backend::Accelerate.status().is_ok() {
+        Backend::Accelerate
+    } else {
+        Backend::Simd
+    };
+    let products: Vec<Service> = services
+        .into_iter()
+        .filter(|service| service.formula == Formula::Gemm)
+        .collect();
+    assert_eq!(
+        products,
+        [Service {
+            formula: Formula::Gemm,
+            precision: Precision::F64,
+            backend: Some(server),
+            count: 6 * 50,
+        }]
     );
 }
