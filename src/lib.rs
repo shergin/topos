@@ -136,15 +136,18 @@
 //! let features = tape.input(Tensor::new([1, 2], [0.0, 0.0]));
 //! let weights = tape.parameter(Tensor::new([2, 1], [0.5, -0.25]));
 //! let signal = features.matmul(weights).tanh().symbol();
+//! let features = features.symbol();
 //! let network = tape.into_network();
 //! // `Exact` asks for the interpreter's bits; `Portable` asks for
 //! // the faster `tanh`.
 //! let plan = network.entry([signal]).lower(Numerics::Exact);
 //!
-//! // Written once, by a generator; the text goes into a file the
-//! // serving crate includes.
-//! let text = plan.emit_rust("signal").expect("every scheduled operation lowers");
+//! // The text of the function, with its argument named.
+//! let text = plan
+//!     .emit_rust("signal", [(features, "features")])
+//!     .expect("every scheduled operation lowers");
 //! assert!(text.contains("pub fn signal<E: topos::Element + Copy>("));
+//! assert!(text.contains("features: &[E; 2],"));
 //!
 //! // Packed whenever the parameters change; read on every call.
 //! let sources = plan.sources(&network.parameters());

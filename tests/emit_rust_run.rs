@@ -142,6 +142,14 @@ mod emitted {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/emitted/degenerate_lookups.rs"
     ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/named.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/named_portable.rs"
+    ));
 }
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -351,6 +359,10 @@ const TOKENS: [[usize; 4]; FEEDS] = [[3, 6, 3, 0], [0, 0, 0, 0], [6, 5, 4, 3], [
 
 /// The fed single rows of `lookups`, by feed.
 const SINGLE_ROWS: [[usize; 1]; FEEDS] = [[2], [0], [3], [1]];
+
+/// The fed token rows of `named`, by feed: distinct rows, a repeated
+/// row, and the first and the last row of the vocabulary.
+const NAMED_ROWS: [[usize; 3]; FEEDS] = [[3, 1, 4], [2, 2, 0], [0, 4, 0], [4, 3, 2]];
 
 /// Returns the interpreter's feeds for the inputs `case` was called
 /// with.
@@ -824,6 +836,22 @@ fn degenerate_lookups_runs<E: Bits>(
     });
 }
 
+fn named_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[usize; 3], &[E; 12]) -> ([E; 3], [E; 12]),
+) {
+    let case = cases::named::<E>();
+    assert_case_conforms("named", &case, oracle, |sources, feed| {
+        let indices = NAMED_ROWS[feed];
+        let total = self::feed::<E, 12>(feed, 1);
+        let returned = arrays!(function(sources, &indices, &total); 0, 1);
+        (
+            vec![Feed::Rows(indices.to_vec()), Feed::Elements(total.to_vec())],
+            returned,
+        )
+    });
+}
+
 #[test]
 fn mlp_relu_conforms_in_f64() {
     mlp_relu_runs::<f64>(Oracle::Exact, emitted::mlp_relu);
@@ -1228,6 +1256,38 @@ fn degenerate_lookups_conform_in_f64() {
 #[test]
 fn degenerate_lookups_conform_in_f32() {
     degenerate_lookups_runs::<f32>(Oracle::Exact, emitted::degenerate_lookups);
+}
+
+#[test]
+fn named_conforms_in_f64() {
+    named_runs::<f64>(Oracle::Exact, emitted::named);
+}
+
+#[test]
+fn named_conforms_in_f32() {
+    named_runs::<f32>(Oracle::Exact, emitted::named);
+}
+
+#[test]
+fn named_portable_matches_the_portable_run_in_f64() {
+    named_runs::<f64>(Oracle::PortableRun, emitted::named_portable);
+}
+
+/// Measured worst envelope ratio: 0.75; pinned at 2.
+#[test]
+fn named_portable_stays_near_the_interpreter_in_f64() {
+    named_runs::<f64>(Oracle::Near { bound: 2.0 }, emitted::named_portable);
+}
+
+#[test]
+fn named_portable_matches_the_portable_run_in_f32() {
+    named_runs::<f32>(Oracle::PortableRun, emitted::named_portable);
+}
+
+/// Measured worst envelope ratio: 0.45; pinned at 1.
+#[test]
+fn named_portable_stays_near_the_interpreter_in_f32() {
+    named_runs::<f32>(Oracle::Near { bound: 1.0 }, emitted::named_portable);
 }
 
 #[test]

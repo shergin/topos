@@ -15,7 +15,7 @@ fn loops(text: &str) -> usize {
 /// Returns the emitted text of `plan` under the name `forward`, after
 /// checking that it declares no needless `mut`.
 fn emitted<E: Element>(plan: &Plan<E>) -> String {
-    let text = plan.emit_rust("forward").expect("the plan emits");
+    let text = plan.emit_rust("forward", []).expect("the plan emits");
     assert_every_mutable_binding_is_written(&text);
     assert_every_loop_index_is_read(&text);
     assert_every_binding_is_read(&text);
@@ -447,7 +447,7 @@ fn refused<const COUNT: usize>(network: &Network<f64>, roots: [Symbol; COUNT]) -
     network
         .entry(roots)
         .lower(Numerics::Fast)
-        .emit_rust("forward")
+        .emit_rust("forward", [])
         .expect_err("the plan does not lower")
 }
 
@@ -718,19 +718,19 @@ fn small_plan() -> Plan<f64> {
 #[test]
 #[should_panic(expected = "`9lives` cannot name a Rust function")]
 fn a_name_starting_with_a_digit_is_refused() {
-    let _ = small_plan().emit_rust("9lives");
+    let _ = small_plan().emit_rust("9lives", []);
 }
 
 #[test]
 #[should_panic(expected = "`has space` cannot name a Rust function")]
 fn a_name_with_a_space_is_refused() {
-    let _ = small_plan().emit_rust("has space");
+    let _ = small_plan().emit_rust("has space", []);
 }
 
 #[test]
 #[should_panic(expected = "`` cannot name a Rust function")]
 fn an_empty_name_is_refused() {
-    let _ = small_plan().emit_rust("");
+    let _ = small_plan().emit_rust("", []);
 }
 
 /// Returns the emitted text of the plan of `root` alone.
@@ -1632,4 +1632,243 @@ fn the_loop_index_check_rejects_an_unread_index() {
     assert!(std::panic::catch_unwind(|| assert_every_loop_index_is_read(unread)).is_err());
     assert_every_loop_index_is_read("    for _ in 0..2 {\n    }\n");
     assert_every_loop_index_is_read("    for index in 0..2 {\n        x[index] = y;\n    }\n");
+}
+
+/// Records `x matmul w + y` with the inputs `x` at node 0 and `y` at
+/// node 2, and returns its plan with the symbols of `x`, `w`, `y`, and
+/// the root.
+fn two_input_plan() -> (Plan<f64>, [Symbol; 4]) {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let weights = tape.parameter(Tensor::new([3, 2], [0.0; 6]));
+    let y = tape.input(Tensor::new([2, 2], [0.0; 4]));
+    let root = x.matmul(weights) + y;
+    let symbols = [x.symbol(), weights.symbol(), y.symbol(), root.symbol()];
+    let network = tape.into_network();
+    (network.entry([symbols[3]]).lower(Numerics::Fast), symbols)
+}
+
+/// Returns the emitted text of `plan` under the name `forward`, with
+/// `arguments` naming its arguments.
+fn emitted_with<E: Element>(plan: &Plan<E>, arguments: &[(Symbol, &str)]) -> String {
+    let text = plan
+        .emit_rust("forward", arguments.iter().copied())
+        .expect("the plan emits");
+    assert_every_binding_is_read(&text);
+    text
+}
+
+/// Returns `text` from the first line that reads the packed sources:
+/// everything after the signature and the argument bindings.
+fn body(text: &str) -> &str {
+    let start = text
+        .find("    let sources = sources.of(")
+        .expect("the function reads its sources");
+    &text[start..]
+}
+
+#[test]
+fn a_named_argument_is_documented_signed_and_bound_first() {
+    let (plan, [x, _, y, _]) = two_input_plan();
+    let text = emitted_with(&plan, &[(x, "bid"), (y, "ask")]);
+    assert!(text.contains(
+        "/// - `bid`: node 0, shaped `[2, 3]`.\n\
+         /// - `ask`: node 2, shaped `[2, 2]`.\n"
+    ));
+    assert!(text.contains(
+        "    sources: &topos::Sources<E>,\n    \
+         bid: &[E; 6],\n    \
+         ask: &[E; 4],\n\
+         ) -> [E; 4] {\n    \
+         let input_0 = bid;\n    \
+         let input_2 = ask;\n    \
+         let sources = sources.of("
+    ));
+}
+
+#[test]
+fn an_input_left_out_keeps_its_generated_name() {
+    let (plan, [_, _, y, _]) = two_input_plan();
+    let text = emitted_with(&plan, &[(y, "ask")]);
+    assert!(text.contains("/// - `input_0`: node 0, shaped `[2, 3]`.\n"));
+    assert!(text.contains(
+        "    input_0: &[E; 6],\n    \
+         ask: &[E; 4],\n\
+         ) -> [E; 4] {\n    \
+         let input_2 = ask;\n    \
+         let sources = sources.of("
+    ));
+}
+
+#[test]
+fn the_order_of_the_names_does_not_order_the_arguments() {
+    let (plan, [x, _, y, _]) = two_input_plan();
+    assert_eq!(
+        emitted_with(&plan, &[(y, "ask"), (x, "bid")]),
+        emitted_with(&plan, &[(x, "bid"), (y, "ask")])
+    );
+}
+
+#[test]
+fn names_change_the_signature_alone() {
+    let (plan, [x, _, y, _]) = two_input_plan();
+    let plain = emitted(&plan);
+    let named = emitted_with(&plan, &[(x, "bid"), (y, "ask")]);
+    assert_ne!(plain, named);
+    assert_eq!(body(&plain), body(&named));
+
+    // Undoing the names where they are spelled gives the plain text
+    // back, so nothing else moved.
+    let undone = named
+        .replace("    let input_0 = bid;\n    let input_2 = ask;\n", "")
+        .replace("`bid`", "`input_0`")
+        .replace("`ask`", "`input_2`")
+        .replace("    bid: ", "    input_0: ")
+        .replace("    ask: ", "    input_2: ");
+    assert_eq!(undone, plain);
+    assert!(plain.contains(") -> [E; 4] {\n    let sources = sources.of("));
+}
+
+#[test]
+fn a_selection_input_takes_a_name() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
+    let root = table.gather(selection).symbol();
+    let selection = selection.symbol();
+    let plan = tape.into_network().entry([root]).lower(Numerics::Fast);
+    let text = emitted_with(&plan, &[(selection, "tokens")]);
+    assert!(
+        text.contains("/// - `tokens`: node 1, the row indices of a selection shaped `[2, 4]`.\n")
+    );
+    assert!(text.contains(
+        "    tokens: &[usize; 2],\n\
+         ) -> [E; 6] {\n    \
+         let input_1 = tokens;\n    \
+         let sources = sources.of("
+    ));
+    assert_eq!(body(&text), body(&emitted(&plan)));
+}
+
+#[test]
+#[should_panic(expected = "`match` cannot name a Rust function")]
+fn a_keyword_as_the_function_name_is_refused() {
+    let _ = small_plan().emit_rust("match", []);
+}
+
+#[test]
+#[should_panic(expected = "`_` cannot name a Rust function")]
+fn an_underscore_as_the_function_name_is_refused() {
+    let _ = small_plan().emit_rust("_", []);
+}
+
+/// Emits a plan of two inputs with its first input named `name`.
+fn name_the_first_input(name: &str) {
+    let (plan, [x, ..]) = two_input_plan();
+    let _ = plan.emit_rust("forward", [(x, name)]);
+}
+
+#[test]
+#[should_panic(expected = "`has space` cannot name an argument of an emitted function")]
+fn an_argument_name_that_is_no_identifier_is_refused() {
+    name_the_first_input("has space");
+}
+
+#[test]
+#[should_panic(expected = "`type` cannot name an argument of an emitted function")]
+fn a_keyword_as_an_argument_name_is_refused() {
+    name_the_first_input("type");
+}
+
+#[test]
+#[should_panic(expected = "`_` cannot name an argument of an emitted function")]
+fn an_underscore_as_an_argument_name_is_refused() {
+    name_the_first_input("_");
+}
+
+#[test]
+#[should_panic(expected = "`None` cannot name an argument of an emitted function")]
+fn an_uppercase_argument_name_is_refused() {
+    // In argument position Rust would read `None` as a pattern for the
+    // enum variant, and the emitted function would not compile.
+    name_the_first_input("None");
+}
+
+#[test]
+#[should_panic(expected = "`sources` cannot name an argument of an emitted function")]
+fn the_name_of_the_sources_argument_is_refused() {
+    name_the_first_input("sources");
+}
+
+#[test]
+#[should_panic(expected = "`input_2` cannot name an argument of an emitted function")]
+fn a_generated_argument_name_is_refused() {
+    name_the_first_input("input_2");
+}
+
+#[test]
+fn a_name_that_only_resembles_a_generated_one_is_accepted() {
+    let (plan, [x, ..]) = two_input_plan();
+    for name in ["input_", "input_price", "input_2x", "my_input_2"] {
+        let text = emitted_with(&plan, &[(x, name)]);
+        assert!(text.contains(&format!("    {name}: &[E; 6],\n")));
+    }
+}
+
+#[test]
+#[should_panic(expected = "symbol belongs to a different network")]
+fn a_symbol_of_another_network_is_refused() {
+    let (plan, _) = two_input_plan();
+    let (_, [foreign, ..]) = two_input_plan();
+    let _ = plan.emit_rust("forward", [(foreign, "bid")]);
+}
+
+#[test]
+#[should_panic(expected = "`bid` names node 1, which is not an input this plan schedules")]
+fn naming_a_parameter_is_refused() {
+    let (plan, [_, weights, ..]) = two_input_plan();
+    let _ = plan.emit_rust("forward", [(weights, "bid")]);
+}
+
+#[test]
+#[should_panic(expected = "`bid` names node 4, which is not an input this plan schedules")]
+fn naming_a_computed_node_is_refused() {
+    let (plan, [.., root]) = two_input_plan();
+    let _ = plan.emit_rust("forward", [(root, "bid")]);
+}
+
+#[test]
+#[should_panic(expected = "`bid` names node 1, which is not an input this plan schedules")]
+fn naming_a_leaf_is_refused() {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([2], [0.0; 2]));
+    let leaf = tape.leaf(Tensor::new([2], [0.0; 2]));
+    let (root, leaf) = ((x * leaf).symbol(), leaf.symbol());
+    let plan = tape.into_network().entry([root]).lower(Numerics::Fast);
+    let _ = plan.emit_rust("forward", [(leaf, "bid")]);
+}
+
+#[test]
+#[should_panic(expected = "`bid` names node 1, which is not an input this plan schedules")]
+fn naming_an_unscheduled_input_is_refused() {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([2], [0.0; 2]));
+    let unread = tape.input(Tensor::new([2], [0.0; 2])).symbol();
+    let root = (x * x).symbol();
+    let plan = tape.into_network().entry([root]).lower(Numerics::Fast);
+    let _ = plan.emit_rust("forward", [(unread, "bid")]);
+}
+
+#[test]
+#[should_panic(expected = "the input at node 0 is named twice")]
+fn naming_an_input_twice_is_refused() {
+    let (plan, [x, ..]) = two_input_plan();
+    let _ = plan.emit_rust("forward", [(x, "bid"), (x, "ask")]);
+}
+
+#[test]
+#[should_panic(expected = "`bid` names two arguments")]
+fn a_name_given_to_two_inputs_is_refused() {
+    let (plan, [x, _, y, _]) = two_input_plan();
+    let _ = plan.emit_rust("forward", [(x, "bid"), (y, "bid")]);
 }

@@ -724,3 +724,31 @@ pub fn degenerate_lookups<E: Literal>() -> Case<E> {
         gradients: Vec::new(),
     }
 }
+
+/// A selection and a dense input whose emitted arguments the text
+/// target names `indices` and `total`, which are also locals the
+/// emitter writes: the packed index block the position lookup reads,
+/// and the accumulator of the reduction.
+pub fn named<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let tokens = tape.input(selection::<E>(&[0, 0, 0], 5));
+    let positions = tape.leaf(selection::<E>(&[2, 0, 1], 3));
+    let table = tape.parameter(ramp::<E>(&[5, 4], 1, 8.0));
+    let position_table = tape.parameter(ramp::<E>(&[3, 4], 2, 8.0));
+    let offsets = tape.input(ramp::<E>(&[3, 4], 3, 8.0));
+    let embedded = table.gather(tokens) + position_table.gather(positions);
+    let shifted = (embedded * offsets + offsets).tanh();
+    let summed = shifted.sum_along(1);
+    let (tokens, offsets) = (tokens.symbol(), offsets.symbol());
+    let roots = vec![summed.symbol()];
+    let observes = vec![shifted.symbol()];
+    Case {
+        network: tape.into_network(),
+        inputs: vec![tokens, offsets],
+        selections: vec![tokens],
+        roots,
+        observes,
+        loss: None,
+        gradients: Vec::new(),
+    }
+}

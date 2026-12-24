@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use crate::payload::Layout;
-use crate::{Element, EmitError, MapOperation, Node, Numerics, Opcode, Plan, Shape};
+use crate::{Element, EmitError, MapOperation, Node, Numerics, Opcode, Plan, Shape, Symbol};
 
 use super::expression::{Binary, Expression, Reading, Unary};
 use super::view::{View, Walk};
@@ -48,6 +48,11 @@ struct Emitter {
     arguments: Vec<String>,
     /// The documentation line of each argument.
     argument_notes: Vec<String>,
+    /// One statement per argument the caller named, binding it to the
+    /// `input_N` the body reads. The body is then the same text
+    /// whatever the arguments are called, and a caller's name can
+    /// never meet a local the emitter writes.
+    bindings: Vec<String>,
     body: String,
     /// Whether the last body line was a statement rather than a node
     /// comment, so comment groups are set off by a blank line.
@@ -55,6 +60,24 @@ struct Emitter {
 }
 
 impl Emitter {
+    /// Declares the argument of input `index`, typed `kind`, and
+    /// returns the name the body reads it by.
+    ///
+    /// The signature spells the caller's `name` when there is one and
+    /// `input_N` otherwise; `note` completes the argument's
+    /// documentation line.
+    fn argument(&mut self, index: usize, name: Option<&str>, kind: &str, note: &str) -> String {
+        let read = format!("input_{index}");
+        let spelled = name.unwrap_or(&read);
+        self.arguments.push(format!("{spelled}: {kind}"));
+        self.argument_notes
+            .push(format!("`{spelled}`: node {index}, {note}"));
+        if name.is_some() {
+            self.bindings.push(format!("let {read} = {spelled};"));
+        }
+        read
+    }
+
     /// Writes one statement line, indented `depth` levels inside the
     /// function body.
     fn line(&mut self, depth: usize, rendered: &str) {
@@ -683,8 +706,18 @@ fn fuses(opcode: &Opcode) -> bool {
         )
 }
 
-/// Returns whether `name` can name a Rust function: an ASCII letter
-/// or underscore, then ASCII letters, digits, and underscores.
+/// The words Rust reserves in some edition, strict and reserved
+/// alike. None of them can name a function or an argument.
+const KEYWORDS: &[&str] = &[
+    "Self", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
+    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
+    "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub",
+    "ref", "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
+    "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
+
+/// Returns whether `name` is spelled as a Rust identifier: an ASCII
+/// letter or underscore, then ASCII letters, digits, and underscores.
 fn is_identifier(name: &str) -> bool {
     let mut characters = name.chars();
     let leads = characters
@@ -693,7 +726,67 @@ fn is_identifier(name: &str) -> bool {
     leads && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
+/// Returns whether `name` can name a Rust function or argument: an
+/// identifier that is neither a keyword nor the lone underscore,
+/// which binds nothing.
+fn is_name(name: &str) -> bool {
+    is_identifier(name) && name != "_" && !KEYWORDS.contains(&name)
+}
+
+/// Returns whether `name` has the form `input_N`, which the emitter
+/// keeps for the arguments it names itself.
+fn is_generated_argument(name: &str) -> bool {
+    name.strip_prefix("input_").is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())
+    })
+}
+
+/// Returns whether `name` can name an argument of an emitted
+/// function: a name in lower snake case that the emitter does not
+/// keep for itself.
+///
+/// An uppercase name could match a constant, a unit struct, or an
+/// enum variant in scope where the function is included, and Rust
+/// would then read it as a pattern, not as a binding.
+fn is_argument_name(name: &str) -> bool {
+    is_name(name)
+        && !name.bytes().any(|byte| byte.is_ascii_uppercase())
+        && name != "sources"
+        && !is_generated_argument(name)
+}
+
 impl<E: Element> Plan<E> {
+    /// Returns, per plan index, the name the caller gave the argument
+    /// of that input.
+    ///
+    /// # Panics
+    /// Panics as [`Plan::emit_rust`] documents for its `arguments`.
+    fn argument_names<'argument>(
+        &self,
+        arguments: impl IntoIterator<Item = (Symbol, &'argument str)>,
+    ) -> Vec<Option<&'argument str>> {
+        let mut names = vec![None; self.len()];
+        for (symbol, name) in arguments {
+            let node = self.node(symbol);
+            let index = symbol.id.index();
+            assert!(
+                self.wanted()[index] && *node.opcode() == Opcode::Input,
+                "`{name}` names node {index}, which is not an input this plan schedules"
+            );
+            assert!(
+                is_argument_name(name),
+                "`{name}` cannot name an argument of an emitted function"
+            );
+            assert!(
+                names[index].is_none(),
+                "the input at node {index} is named twice"
+            );
+            assert!(!names.contains(&Some(name)), "`{name}` names two arguments");
+            names[index] = Some(name);
+        }
+        names
+    }
+
     /// Writes this plan as one Rust function named `name`: the
     /// schedule as straight-line code, for the compiler already
     /// building the caller's crate.
@@ -777,6 +870,17 @@ impl<E: Element> Plan<E> {
     /// nothing. That suits the small models the function exists for,
     /// and is the limit on larger ones.
     ///
+    /// # Parameters
+    /// - `name`: The name of the function.
+    /// - `arguments`: The names of the function's arguments: each
+    ///   pair gives a scheduled input and the name its argument takes
+    ///   in the signature, in lower snake case. An input left out is
+    ///   called `input_N`, after its node number. The order of the
+    ///   arguments is the schedule's and never the list's. A name
+    ///   changes the signature alone: the function binds it to
+    ///   `input_N` on its first lines, so the body is the same text
+    ///   whatever the arguments are called.
+    ///
     /// # Errors
     /// Every operation lowers, and two shapes of lookup do not:
     /// [`EmitError::SelectionSource`] when a `Gather` or `Scatter`
@@ -785,9 +889,19 @@ impl<E: Element> Plan<E> {
     /// input is read both as a selection and for its elements.
     ///
     /// # Panics
-    /// Panics if `name` is not an ASCII Rust identifier.
-    pub fn emit_rust(&self, name: &str) -> Result<String, EmitError> {
-        assert!(is_identifier(name), "`{name}` cannot name a Rust function");
+    /// Panics if `name` is not an ASCII Rust identifier, is a keyword,
+    /// or is `_`. Panics if a symbol in `arguments` belongs to another
+    /// network or does not name an input this plan schedules; if a
+    /// name there is not an ASCII Rust identifier in lower case, is a
+    /// keyword, is `_` or `sources`, or has the form `input_N`; or if
+    /// an input or a name appears twice.
+    pub fn emit_rust<'argument>(
+        &self,
+        name: &str,
+        arguments: impl IntoIterator<Item = (Symbol, &'argument str)>,
+    ) -> Result<String, EmitError> {
+        assert!(is_name(name), "`{name}` cannot name a Rust function");
+        let names = self.argument_names(arguments);
         let results: Vec<usize> = self
             .results()
             .iter()
@@ -826,6 +940,7 @@ impl<E: Element> Plan<E> {
             deferrable,
             arguments: Vec::new(),
             argument_notes: Vec::new(),
+            bindings: Vec::new(),
             body: String::new(),
             after_statement: false,
         };
@@ -860,14 +975,13 @@ impl<E: Element> Plan<E> {
                     if readings.elements(index) {
                         return Err(EmitError::SelectionElements { node: index });
                     }
-                    let argument = format!("input_{index}");
                     let count = shape.axes()[0];
-                    emitter
-                        .arguments
-                        .push(format!("{argument}: &[usize; {count}]"));
-                    emitter.argument_notes.push(format!(
-                        "`{argument}`: node {index}, the row indices of a selection shaped `{shape}`."
-                    ));
+                    let argument = emitter.argument(
+                        index,
+                        names[index],
+                        &format!("&[usize; {count}]"),
+                        &format!("the row indices of a selection shaped `{shape}`."),
+                    );
                     emitter.selections[index] = Some(Selection {
                         rows: View::borrowed(argument, Layout::contiguous(Shape::new([count]))),
                         fed: true,
@@ -876,13 +990,12 @@ impl<E: Element> Plan<E> {
                     continue;
                 }
                 Opcode::Input => {
-                    let argument = format!("input_{index}");
-                    emitter
-                        .arguments
-                        .push(format!("{argument}: &[E; {volume}]"));
-                    emitter
-                        .argument_notes
-                        .push(format!("`{argument}`: node {index}, shaped `{shape}`."));
+                    let argument = emitter.argument(
+                        index,
+                        names[index],
+                        &format!("&[E; {volume}]"),
+                        &format!("shaped `{shape}`."),
+                    );
                     Expression::Read(View::borrowed(argument, Layout::contiguous(shape.clone())))
                 }
                 Opcode::Parameter | Opcode::Leaf => {
@@ -1158,6 +1271,11 @@ impl<E: Element> Plan<E> {
             put(&format!("    {argument},"));
         }
         put(&format!(") -> {} {{", grouped(&return_types)));
+        // Named arguments are bound before anything else is, so no
+        // later statement can shadow one first.
+        for binding in &emitter.bindings {
+            put(&format!("    {binding}"));
+        }
         let bits = format!("{fingerprint}");
         let stamp = format!(
             "sources.of(topos::Fingerprint::new(0x{}_{}_{}_{}));",

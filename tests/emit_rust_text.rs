@@ -39,7 +39,21 @@ fn catalog<E: Literal>() -> Vec<(&'static str, Case<E>)> {
         ("folds", cases::folds()),
         ("degenerate", cases::degenerate()),
         ("degenerate_lookups", cases::degenerate_lookups()),
+        ("named", cases::named()),
     ]
+}
+
+/// Returns the names the function of the case `name` gives its
+/// arguments. Every case but `named` keeps the generated ones.
+fn arguments<E: Literal>(name: &str, case: &Case<E>) -> Vec<(Symbol, &'static str)> {
+    if name != "named" {
+        return Vec::new();
+    }
+    case.inputs
+        .iter()
+        .copied()
+        .zip(["indices", "total"])
+        .collect()
 }
 
 /// Returns the path of the checked-in file for the function `name`.
@@ -72,9 +86,9 @@ fn portable_name(name: &str) -> String {
 /// `name`, and, for a case with maps, its `Portable` text under
 /// `name_portable`.
 fn emitted_files<E: Literal>(name: &str, case: &Case<E>) -> Vec<(String, String)> {
-    let emit = |plan: Plan<E>, name: &str| {
-        plan.emit_rust(name)
-            .unwrap_or_else(|error| panic!("{name}: the plan does not emit: {error}"))
+    let emit = |plan: Plan<E>, function: &str| {
+        plan.emit_rust(function, arguments(name, case))
+            .unwrap_or_else(|error| panic!("{function}: the plan does not emit: {error}"))
     };
     let mut files = vec![(name.to_string(), emit(case.exact_plan(), name))];
     if has_maps(case) {
@@ -182,11 +196,11 @@ fn a_case_without_maps_differs_only_in_the_posture_it_states() {
         }
         let exact = case
             .exact_plan()
-            .emit_rust(name)
+            .emit_rust(name, arguments(name, &case))
             .expect("the exact plan emits");
         let portable = case
             .portable_plan()
-            .emit_rust(name)
+            .emit_rust(name, arguments(name, &case))
             .expect("the portable plan emits");
         assert_eq!(
             headed_exact(&portable),
@@ -204,11 +218,11 @@ fn a_portable_text_is_the_exact_text_with_its_header_and_fast_maps() {
         }
         let exact = case
             .exact_plan()
-            .emit_rust(name)
+            .emit_rust(name, arguments(name, &case))
             .expect("the exact plan emits");
         let portable = case
             .portable_plan()
-            .emit_rust(name)
+            .emit_rust(name, arguments(name, &case))
             .expect("the portable plan emits");
         let portable = headed_exact(&portable);
         assert_ne!(
@@ -233,7 +247,11 @@ fn a_fast_plan_and_a_portable_plan_emit_the_same_text() {
     // plan has nothing more to write than a `Portable` one: two
     // readings, not three.
     for (name, case) in catalog::<f64>() {
-        let emit = |numerics| case.plan(numerics).emit_rust(name).expect("the plan emits");
+        let emit = |numerics| {
+            case.plan(numerics)
+                .emit_rust(name, arguments(name, &case))
+                .expect("the plan emits")
+        };
         assert_eq!(
             emit(Numerics::Fast),
             emit(Numerics::Portable),
@@ -252,7 +270,10 @@ fn recorded_gradients_are_returned() {
             );
             continue;
         };
-        let text = case.exact_plan().emit_rust(name).expect("the plan emits");
+        let text = case
+            .exact_plan()
+            .emit_rust(name, arguments(name, &case))
+            .expect("the plan emits");
         let results = case.results();
         assert!(results.contains(&loss), "{name}: the loss is not returned");
         for &(_, gradient) in &case.gradients {
@@ -269,14 +290,23 @@ fn recorded_gradients_are_returned() {
 #[test]
 fn emitted_signature_follows_the_entry() {
     for (name, case) in catalog::<f64>() {
-        let text = case.exact_plan().emit_rust(name).expect("the plan emits");
+        let text = case
+            .exact_plan()
+            .emit_rust(name, arguments(name, &case))
+            .expect("the plan emits");
         let volume = |symbol| case.network.node(symbol).shape().volume();
         for &input in &case.inputs {
+            let argument_name = arguments(name, &case)
+                .into_iter()
+                .find(|&(symbol, _)| symbol == input)
+                .map_or(format!("input_{}", input.index()), |(_, name)| {
+                    name.to_string()
+                });
             let argument = if case.selections.contains(&input) {
                 let rows = case.network.node(input).shape().axes()[0];
-                format!("input_{}: &[usize; {rows}],", input.index())
+                format!("{argument_name}: &[usize; {rows}],")
             } else {
-                format!("input_{}: &[E; {}],", input.index(), volume(input))
+                format!("{argument_name}: &[E; {}],", volume(input))
             };
             assert!(text.contains(&argument), "{name}: no argument `{argument}`");
         }
@@ -301,8 +331,8 @@ fn emitted_signature_follows_the_entry() {
 fn emitted_text_follows_the_function_name() {
     let case = cases::scalars::<f64>();
     let plan = case.exact_plan();
-    let first = plan.emit_rust("first").expect("the plan emits");
-    let second = plan.emit_rust("second").expect("the plan emits");
+    let first = plan.emit_rust("first", []).expect("the plan emits");
+    let second = plan.emit_rust("second", []).expect("the plan emits");
     assert!(first.contains("pub fn first<"));
     assert_eq!(first.replace("pub fn first<", "pub fn second<"), second);
 }
@@ -312,7 +342,7 @@ fn refusal(network: &Network<f64>, results: &[Symbol]) -> EmitError {
     network
         .entry(results.iter().copied())
         .lower(Numerics::Fast)
-        .emit_rust("refused")
+        .emit_rust("refused", [])
         .expect_err("the plan has a shape Rust emission refuses")
 }
 
@@ -371,5 +401,5 @@ fn an_input_read_as_a_selection_and_for_its_elements_is_refused() {
 #[should_panic(expected = "cannot name a Rust function")]
 fn a_function_name_must_be_an_identifier() {
     let case = cases::scalars::<f64>();
-    let _ = case.exact_plan().emit_rust("not an identifier");
+    let _ = case.exact_plan().emit_rust("not an identifier", []);
 }

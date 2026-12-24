@@ -6,7 +6,7 @@
 ///
 /// # Parameters
 /// - `sources`: the plan's packed parameters and leaves, from `Plan::sources`.
-/// - `input_0`: node 0, shaped `[1, 32]`.
+/// - `features`: node 0, shaped `[1, 32]`.
 ///
 /// # Returns
 /// The values of node 19, shaped `[1, 1]`, in row-major order.
@@ -14,8 +14,9 @@
 #[allow(clippy::all)]
 pub fn signal<E: topos::Element + Copy>(
     sources: &topos::Sources<E>,
-    input_0: &[E; 32],
+    features: &[E; 32],
 ) -> [E; 1] {
+    let input_0 = features;
     let sources = sources.of(topos::Fingerprint::new(0xa3e7_0cde_d339_f35e));
 
     //    0  Input                             [1, 32]

@@ -17,7 +17,8 @@
 //! workflow:
 //!
 //! 1. Record the model and lower it to a plan.
-//! 2. Emit the plan as Rust text and keep it in a checked-in file,
+//! 2. Emit the plan as Rust text, with its argument named `features`,
+//!    and keep it in a checked-in file,
 //!    `examples/emit_rust/signal.rs`, which this program includes.
 //!    Running with `emit` rewrites that file; running without it only
 //!    checks that the file is current.
@@ -52,6 +53,16 @@
 //! Sample output, abridged (Apple M1 Pro; timings vary by machine):
 //!
 //! ```text
+//! == 2. emit the plan as Rust ==
+//!
+//! `emit_rust` wrote a function of 99 lines. Its signature:
+//!
+//!     pub fn signal<E: topos::Element + Copy>(
+//!         sources: &topos::Sources<E>,
+//!         features: &[E; 32],
+//!     ) -> [E; 1]
+//! ...
+//!
 //! == 3. compare with the checked-in file ==
 //!
 //! The file this program includes matches the fresh text, so the compiled
@@ -175,7 +186,7 @@ fn main() -> ExitCode {
 
     banner("2. emit the plan as Rust");
     let text = plan
-        .emit_rust("signal")
+        .emit_rust("signal", [(model.features, "features")])
         .expect("a perceptron uses only operations that lower to Rust");
     let fresh = format!("{HEADER}{text}");
     println!(
@@ -193,7 +204,9 @@ fn main() -> ExitCode {
         }
     }
     println!("\nIt takes the packed weights and one array of 32 features, and returns");
-    println!("the score. It is generic over the number type, so the same text serves");
+    println!("the score. This program chose the name `features`; an argument left");
+    println!("unnamed is called `input_N`, after its position in the plan. The");
+    println!("function is generic over the number type, so the same text serves");
     println!("`f32` and `f64`.");
 
     banner("3. compare with the checked-in file");

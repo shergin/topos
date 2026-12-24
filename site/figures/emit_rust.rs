@@ -9,5 +9,5 @@
         [error * error].detach()
     });
     let plan = network.entry([loss]).lower(Numerics::Exact);
-    show::text(plan.emit_rust("loss").expect("every operation here lowers"))
+    show::text(plan.emit_rust("loss", []).expect("every operation here lowers"))
 }
