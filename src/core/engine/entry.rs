@@ -2,7 +2,8 @@ use crate::graph::{Network, Parameters, Symbol};
 use crate::{Element, Numerics, Plan, Run, Tensor};
 
 /// A function exported from a network: the declared reading — roots,
-/// observes, memory posture, numerics — that every executor takes.
+/// observes, memory posture — that every executor takes, and the
+/// numerics posture of the plans it lowers to.
 ///
 /// The entry names its roots (what must be computed — a loss, a
 /// logits head, recorded gradient symbols; no root is special), the
@@ -57,7 +58,8 @@ pub struct Entry {
     /// Whether run buffers retain what the engine reverse scan
     /// reads.
     pub backward: bool,
-    /// The numerics posture the entry's runs execute under.
+    /// The numerics posture a lowered plan's runs execute under.
+    /// The interpreter is the oracle and takes none.
     pub numerics: Numerics,
 }
 
@@ -158,15 +160,15 @@ impl<'network, E: Element> BoundEntry<'network, E> {
 
     /// Interprets the entry: evaluates the declared results' ancestor
     /// closure with `feeds` bound to declared inputs for this run
-    /// only, under the entry's numerics posture. Values outside the
-    /// closure hold placeholders, and reads of them panic —
-    /// observability is declared, never inferred.
+    /// only. Values outside the closure hold placeholders, and reads
+    /// of them panic — observability is declared, never inferred.
     ///
-    /// Under [`Numerics::Exact`] this is the oracle over the declared
-    /// closure — the reference bits in every build; under the default
-    /// `Fast` it is the bitwise twin of a lowered plan's runs, walking
-    /// the same backend chain. [`Network::forward`](crate::Network::forward)
-    /// is the whole-spec oracle, exact by construction.
+    /// This is the oracle over the declared closure, as
+    /// [`Network::forward`](crate::Network::forward) is the oracle
+    /// over the whole spec. It takes no posture: it computes the
+    /// reference bits in every build, whatever posture the entry
+    /// names for its plans. Speed is a plan affair:
+    /// [`lower`](BoundEntry::lower) the entry.
     ///
     /// # Panics
     /// Panics as [`Network::forward`](crate::Network::forward) panics,

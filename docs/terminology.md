@@ -64,11 +64,11 @@ inputs use the recorded default.
 
 **Entry.** A function exported from a network: roots, observes,
 memory posture, numerics. `network.entry([loss]).interpret(...)`
-runs the interpreter over that closure under the entry's
-numerics — the oracle under `Exact`; `Network::forward` is the
-always-exact whole-spec oracle. `network.entry([loss]).lower()`
-is the plan. One spec may export several entries that share
-weights.
+runs the interpreter over that closure: the oracle for those
+results, always exact, as `Network::forward` is for the whole
+spec. `network.entry([loss]).lower()` is the plan, and the
+entry's numerics are the plan's: `interpret` ignores them. One
+spec may export several entries that share weights.
 
 **Run.** One forward execution's payloads. `Network::forward`
 evaluates the whole spec; an entry's `interpret` evaluates only

@@ -20,7 +20,7 @@ mod corpus;
 
 use std::time::Instant;
 
-use topos::{Shape, Tape, Tensor, Value, cross_entropy, init};
+use topos::{Numerics, Shape, Tape, Tensor, Value, cross_entropy, init};
 
 use chart::loss_chart;
 use corpus::{VOCABULARY_LEN, draw, from_token, load_names, shuffle, training_samples};
@@ -143,7 +143,13 @@ fn main() {
     );
     let network = tape.into_network();
     let mut parameters = network.parameters();
-    let plan = network.entry(adjoints.roots()).lower();
+    // The example claims equality with the interpreter's route, and
+    // equality is the `Exact` posture; the default `Fast` promises
+    // only an envelope.
+    let plan = network
+        .entry(adjoints.roots())
+        .numerics(Numerics::Exact)
+        .lower();
 
     // A fresh model is roughly uniform over the vocabulary, so the
     // first printed loss should sit near `ln(27) ~ 3.30`; matched

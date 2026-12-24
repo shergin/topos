@@ -31,7 +31,7 @@ use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Instant;
 
-use topos::{Shape, Tape, Tensor, Value, cross_entropy, init};
+use topos::{Numerics, Shape, Tape, Tensor, Value, cross_entropy, init};
 
 use corpus::{VOCABULARY_LEN, load_names, shuffle, training_samples};
 
@@ -210,7 +210,13 @@ fn main() {
     // no aliasing ceremony.
     let adjoints = tape.differentiate(loss, parameter_symbols);
     let network = tape.into_network();
-    let plan = network.entry(adjoints.roots()).lower();
+    // The oracle route claims equality with `makemore_mlp_compiled`,
+    // and equality is the `Exact` posture; the default `Fast`
+    // promises only an envelope.
+    let plan = network
+        .entry(adjoints.roots())
+        .numerics(Numerics::Exact)
+        .lower();
     let module = plan.emit_stablehlo().expect("the joint step emits");
     println!(
         "emitted the joint step: {} nodes, {} bytes of StableHLO",

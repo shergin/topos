@@ -64,7 +64,7 @@
 //! ```text
 //! spec       Tape / Network        record, describe
 //! shape      inferred at record    panics at the recording expression
-//! value      BoundEntry::interpret the declared reading; Network::forward is the exact oracle
+//! value      BoundEntry::interpret the oracle over the declared reading; Network::forward over the whole spec
 //! cotangent  Run::backward         the engine reverse scan, oracle of reverse mode
 //! trace      Tape::differentiate   the same rules recording themselves (Trace)
 //! schedule   BoundEntry::lower     Plan: keep-set, liveness, election; describe

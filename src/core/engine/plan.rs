@@ -622,9 +622,11 @@ impl<E: Element> Plan<E> {
     ///
     /// Skipped and freed slots hold O(1) zero placeholders;
     /// [`Run::of`] answers only the plan's targets and keeps,
-    /// and [`Run::backward`] only runs on training plans. The
-    /// results of a plan run are bit-identical to the interpreter's:
-    /// the plan changes what is stored, never what is computed.
+    /// and [`Run::backward`] only runs on training plans. Under
+    /// [`Numerics::Exact`] the results of a plan run are bit-identical
+    /// to the interpreter's: the plan changes what is stored, never
+    /// what is computed. Under `Fast` they stay within the envelope
+    /// of the interpreter's.
     ///
     /// # Panics
     /// Panics if `parameters` belongs to a different network or does

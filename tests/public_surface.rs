@@ -3,8 +3,7 @@
 //! and emit — every call through `topos::` re-exports, which is the
 //! vantage from which a seam closure or a missing export is visible.
 //! An `Exact` plan answers the oracle's bits; a `Fast` plan answers
-//! within the envelope of them, and the interpreter's bits under the
-//! same posture.
+//! within the envelope of them.
 
 use topos::{Entry, Numerics, Opcode, Tape, Tensor};
 
@@ -78,30 +77,6 @@ fn the_stack_walks_end_to_end_through_the_public_surface() {
                         within_envelope(*actual, *expected),
                         "{actual:e} against {expected:e}"
                     );
-                }
-                // Where no hardware backend can serve, the plan and the
-                // interpreter walk the same chain under one posture and
-                // agree bit for bit.
-                if cfg!(not(any(feature = "accelerate", feature = "metal"))) {
-                    let interpreted = network
-                        .entry(adjoints.roots())
-                        .observe([loss])
-                        .numerics(Numerics::Fast)
-                        .interpret(&parameters, []);
-                    assert_eq!(
-                        planned_loss.to_bits(),
-                        interpreted.of(loss).scalar().to_bits()
-                    );
-                    let interpreted_bits: Vec<u32> = interpreted
-                        .recorded_gradients(&adjoints)
-                        .of(weights_symbol)
-                        .to_vec()
-                        .iter()
-                        .map(|value| value.to_bits())
-                        .collect();
-                    let recorded_bits: Vec<u32> =
-                        recorded.iter().map(|value| value.to_bits()).collect();
-                    assert_eq!(recorded_bits, interpreted_bits);
                 }
             }
         }

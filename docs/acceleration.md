@@ -10,9 +10,9 @@ you can write.
 The interpreter's bits stay the spec. A faster kernel that reorders
 float math or approximates a function is a labeled `Fast` run,
 never a silent effect of a feature flag. `Fast` is the default
-posture (the fidelity a run demands of its kernels), so a default
-run differs from the interpreter wherever a model takes an `exp`
-or a `tanh`; see [Fast and exact](#fast-and-exact).
+posture of a plan (the fidelity its runs demand of their kernels),
+so a default plan differs from the interpreter wherever a model
+takes an `exp` or a `tanh`; see [Fast and exact](#fast-and-exact).
 
 The tables are a snapshot from one Apple M1 Pro. They show
 order-of-magnitude and which rung wins, not a promise for your
@@ -141,17 +141,18 @@ binary never disagree.
 
 `Network::forward` — whole-spec evaluation, the proving road — is
 exact by construction: its bits are the same in every build, on
-every platform. What `Fast` (the default for entries and for
-direct tensor calls) gives up is bit-identity with that oracle,
-in two ways. Hardware backends reassociate sums. And in every
-build, the default one included, `exp` and `tanh` (so also
-`softmax`, `log_softmax`, `logsumexp`, and `cross_entropy`) run on
-the vector kernels, each result within 2 ulp of `libm`'s. Every
-other operation in the default build still answers the
-interpreter's bits under `Fast`. `Exact` restores those bits in
-the same process — a labeled choice, not a feature flag — and
-`Numerics::exactly(|| ...)` does the same for direct tensor
-calls.
+every platform. `BoundEntry::interpret`, the same walk over one
+entry's results, is exact too, whatever numerics the entry names.
+What `Fast` (the default for plans and for direct tensor calls)
+gives up is bit-identity with that oracle, in two ways. Hardware
+backends reassociate sums. And in every build, the default one
+included, `exp` and `tanh` (so also `softmax`, `log_softmax`,
+`logsumexp`, and `cross_entropy`) run on the vector kernels, each
+result within 2 ulp of `libm`'s. Every other operation in the
+default build still answers the interpreter's bits under `Fast`.
+`Exact` restores those bits in the same process — a labeled
+choice, not a feature flag — and `Numerics::exactly(|| ...)` does
+the same for direct tensor calls.
 
 Measured on the same M1 Pro, against `libm` (all `f32` inputs
 checked exhaustively, `f64` sampled):
@@ -179,7 +180,7 @@ let fast = network.entry([loss]).lower();
 ```
 
 A dependency that enables `topos/accelerate` enables it for the
-whole binary. An `Exact` entry still computes interpreter bits.
+whole binary. An `Exact` plan still computes interpreter bits.
 An out-of-tree element type opts into a fast reading of its own
 by overriding `Elementary::fast`; the default is exact.
 

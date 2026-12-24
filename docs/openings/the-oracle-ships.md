@@ -42,10 +42,10 @@ It is what a spec is for once the plan leaves the crate.
 
 ## Spelled today
 
-`Network::forward` always uses `Numerics::Exact`.
-`interpret` uses the posture the entry asked for. A plan
-matches the interpreter bit for bit wherever only exact
-kernels serve. When
+`Network::forward` and `interpret` always use
+`Numerics::Exact`. The posture an entry asks for is for
+the plan it lowers to. A plan matches the interpreter bit
+for bit wherever only exact kernels serve. When
 `TOPOS_STABLEHLO_VALIDATOR` / `TOPOS_STABLEHLO_EVALUATOR`
 point at a toolchain, emitted modules are parsed and
 checked against the plan. The language-model example

@@ -24,15 +24,16 @@ use super::coverage::Fidelity;
 /// agree bit for bit everywhere else.
 ///
 /// The posture is a value, not a build flag: it rides an
-/// [`Entry`](crate::Entry) onto every executor's runs — interpreted
-/// or lowered — so an exact oracle result and a fast result are
-/// comparable in one process. The default — for entries and for
-/// host-side payload calls outside any run — is `Fast`: enabling a
-/// backend feature keeps meaning "use it", and features change
-/// speed, never behavior classes. The one road that consults no
-/// default is [`Network::forward`](crate::Network::forward):
-/// whole-spec evaluation is the proving road and always runs
-/// `Exact`, so its bits are the same in every build.
+/// [`Entry`](crate::Entry) onto the runs of the plan it lowers to,
+/// so an exact oracle result and a fast result are comparable in
+/// one process. The default, for entries and for host-side payload
+/// calls outside any run, is `Fast`: enabling a backend feature
+/// keeps meaning "use it", and features change speed, never
+/// behavior classes. The interpreter consults no default:
+/// [`Network::forward`](crate::Network::forward) and
+/// [`BoundEntry::interpret`](crate::BoundEntry::interpret) are the
+/// oracle and always run `Exact`, so their bits are the same in
+/// every build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Numerics {
     /// Only bit-certified kernels serve: the reference bits, the
@@ -61,8 +62,9 @@ impl Numerics {
     /// operation outside any run consults the ambient posture, so
     /// `Numerics::exactly(|| a.matmul(&b))` compares a direct call
     /// against the reference without compiling a plan. Runs keep
-    /// their own posture regardless: an entry's numerics override
-    /// the ambient one for the whole run.
+    /// their own posture regardless: a plan's numerics, and the
+    /// interpreter's `Exact`, override the ambient one for the whole
+    /// run.
     pub fn exactly<Output>(body: impl FnOnce() -> Output) -> Output {
         let _scope = NumericsScope::enter(Numerics::Exact);
         body()

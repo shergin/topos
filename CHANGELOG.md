@@ -98,17 +98,24 @@ The format is based on [Keep a Changelog], and this project adheres to
 ### Changed
 
 - **The default posture now changes results in the default build.**
-  Under `Numerics::Fast`, the default for plans, entries, and direct
-  tensor calls, every `exp` and `tanh` now runs on the fast kernels,
-  and so does the `exp` inside `softmax`, `log_softmax`, `logsumexp`,
-  and `cross_entropy`. A model that uses any of them computes
+  Under `Numerics::Fast`, the default for plans and direct tensor
+  calls, every `exp` and `tanh` now runs on the fast kernels, and so
+  does the `exp` inside `softmax`, `log_softmax`, `logsumexp`, and
+  `cross_entropy`. A model that uses any of them computes
   slightly different numbers than before, by at most 2 ulp per
   operation, in every build including the default one; a model that
   uses none of them is unchanged. Training trajectories, losses, and
   printed digits can move accordingly. To get the previous bits, ask
-  for them: `.numerics(Numerics::Exact)` on the entry, or
+  for them: `.numerics(Numerics::Exact)` on the entry you lower, or
   `Numerics::exactly(|| ...)` around direct tensor calls.
   `Network::forward` is always exact and is unchanged.
+- **Breaking**: `BoundEntry::interpret` always computes the reference
+  bits, as `Network::forward` does, and consults no backend. It no
+  longer follows `Entry::numerics`, which now names the posture of
+  lowered plans only. Nothing fails to compile, so check the callers:
+  code that interpreted an entry under the default `Fast` now gets
+  exact numbers, and runs slower where a backend or a vector `exp` or
+  `tanh` used to serve. For speed, `lower` the entry and run the plan.
 - The whole-training-step table in `docs/acceleration.md` is
   re-measured on the current tree, one sample per cell (two for the
   default build on `mnist`): `accelerate` saves 16% of a step on

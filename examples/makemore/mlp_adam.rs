@@ -33,7 +33,7 @@ use std::time::Instant;
 
 use malevich::stat::Window;
 use malevich::{Frame, Line, Plot, Rule};
-use topos::{Adam, Optimizer, Sgd, Shape, Tape, Tensor, Value, cross_entropy, init};
+use topos::{Adam, Numerics, Optimizer, Sgd, Shape, Tape, Tensor, Value, cross_entropy, init};
 
 use corpus::{VOCABULARY_LEN, load_names, shuffle, training_samples};
 
@@ -143,9 +143,15 @@ fn train(
     // same parameter-aligned gradients either way.
     let adjoints = recorded.then(|| tape.differentiate(loss, parameter_symbols));
     let network = tape.into_network();
-    let plan = adjoints
-        .as_ref()
-        .map(|adjoints| network.entry(adjoints.roots()).lower());
+    // The example claims equality with the interpreter's route, and
+    // equality is the `Exact` posture; the default `Fast` promises
+    // only an envelope.
+    let plan = adjoints.as_ref().map(|adjoints| {
+        network
+            .entry(adjoints.roots())
+            .numerics(Numerics::Exact)
+            .lower()
+    });
 
     let mut parameters = network.parameters();
     let mut losses = Vec::new();

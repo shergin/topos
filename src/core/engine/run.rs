@@ -381,7 +381,7 @@ impl<E: Element> Network<E> {
         parameters: &Parameters<E>,
         feeds: impl IntoIterator<Item = (Symbol, Tensor<E>)>,
     ) -> Run<E> {
-        self.run(parameters, None, Numerics::Exact, feeds)
+        self.run(parameters, None, feeds)
     }
 
     /// Panics unless `parameters` was born from this network's exact
@@ -412,6 +412,10 @@ impl<E: Element> Network<E> {
     /// twins of the examples), one entry's closure skips the other
     /// expression entirely — the first rung of the lowering ladder,
     /// applied without any plan object.
+    ///
+    /// Like `forward` it is the oracle, so it runs under
+    /// [`Numerics::Exact`] whatever posture the entry names for its
+    /// plans.
     pub(crate) fn interpret_entry(
         &self,
         entry: &Entry,
@@ -424,7 +428,7 @@ impl<E: Element> Network<E> {
             .chain(&entry.observe)
             .map(|&target| self.locate(target))
             .collect();
-        self.run(parameters, Some(targets), entry.numerics, feeds)
+        self.run(parameters, Some(targets), feeds)
     }
 
     /// Returns the input slot behind `id`, or `None` if the node is
@@ -442,19 +446,20 @@ impl<E: Element> Network<E> {
     }
 
     /// Replays the recording: the shared body of `forward` (every
-    /// node, always exact) and `interpret` (the targets' ancestor
-    /// closure, under the entry's declared posture).
+    /// node) and `interpret` (the targets' ancestor closure).
+    ///
+    /// The interpreter is the oracle, so it takes no posture: the
+    /// scan runs under [`Numerics::Exact`] by construction.
     fn run(
         &self,
         parameters: &Parameters<E>,
         targets: Option<Vec<ValueId>>,
-        numerics: Numerics,
         feeds: impl IntoIterator<Item = (Symbol, Tensor<E>)>,
     ) -> Run<E> {
         self.assert_covering(parameters);
-        // The posture holds for the whole scan and the run records it,
-        // so `backward` re-enters exactly what the forward ran under.
-        let _numerics = NumericsScope::enter(numerics);
+        // The exact posture holds for the whole scan and the run
+        // records it, so `backward` differentiates exactly too.
+        let _numerics = NumericsScope::enter(Numerics::Exact);
         let mut bindings = Vec::new();
         for (symbol, payload) in feeds {
             let id = self.locate(symbol);
@@ -524,7 +529,7 @@ impl<E: Element> Network<E> {
             self.origin(),
             values,
             provenance,
-            numerics,
+            Numerics::Exact,
         )
     }
 }
