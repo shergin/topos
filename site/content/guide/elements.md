@@ -16,7 +16,7 @@ The language-model examples use exactly this genericity: the GPT-2 module tree i
 
 ## Bringing a number
 
-`Element` is `Differentiable` plus `Elementary`. The first is arithmetic, the identities, and the accumulator: `promote` and `demote` between the element and the type inner products sum in, `zero`, `one`, and the counted integers a facade may mint. The second is the maps the vocabulary needs — `exp`, `ln`, `sqrt`, `tanh`, `sin`, `cos`, `log1p`, `expm1`, `erf` and its derivative, `powf`, `maximum`, `step` — plus optional hooks a backend may offer, `gemm` and `map`, whose defaults compute on the built-in paths.
+`Element` is `Differentiable` plus `Elementary`. The first is arithmetic, the identities, and the accumulator: `promote` and `demote` between the element and the type inner products sum in, `zero`, `one`, and the counted integers a facade may mint. The second is the maps the vocabulary needs — `exp`, `ln`, `sqrt`, `tanh`, `sin`, `cos`, `log1p`, `expm1`, `erf` and its derivative, `powf`, `maximum`, `step` — plus optional hooks a backend may offer, `gemm`, `map`, and `batch_norm`, whose defaults compute on the built-in paths. Each hook is handed the task and the run's numerics posture, a `Numerics`, and may answer only what meets it: under `Numerics::Exact` that is the reference bits, so a kernel that reorders float math or approximates answers `None` there and the built-in path computes.
 
 ```rust
 use topos::{Differentiable, Element, Elementary};

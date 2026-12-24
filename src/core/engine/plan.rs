@@ -174,21 +174,20 @@ impl<E: Element> Plan<E> {
         // Patterns: discovery pools every closed candidate over the
         // frozen columns, posture-blind; each consumer then elects
         // what its repertoire supports. The home repertoire reads
-        // the `Fused` implementer's coverage column under the fidelity
-        // the plan's numerics demands — build facts only, so the
+        // the `Fused` implementer's coverage column under the plan's
+        // numerics — build facts only, so the
         // plan's shape depends on the binary, never the machine —
         // and is additionally gated by memory posture: fusing
         // requires the chain to never materialize, so it is a
         // forward-only move, and engine-backward plans keep their
         // exact contract unfused, the reverse scan reading what the
         // recording named.
-        let fidelity = numerics.fidelity();
         let view = View::new(&structure, &wanted, &readable);
         let candidates = Candidates::discover(&view);
         let home = Catalog::elect(&candidates, |pattern| {
             !training
                 && fusable(pattern).is_some()
-                && Backend::Fused.coverage(pattern.formula()).meets(fidelity)
+                && Backend::Fused.coverage(pattern.formula()).meets(numerics)
                 && fed(pattern.formula())
         });
 
@@ -640,10 +639,11 @@ impl<E: Element> Plan<E> {
         feeds: impl IntoIterator<Item = (Symbol, Tensor<E>)>,
     ) -> Run<E> {
         self.assert_covered(parameters);
-        // The plan's numerics posture holds for the whole run: the
-        // backend chain consults it per task, and `Exact` makes every
-        // entry decline. The guard restores the previous posture on
-        // any exit.
+        // The plan's numerics posture holds for the whole run: each
+        // tensor operation reads it where it makes an offer and hands
+        // it to the backend chain, which declines every task under
+        // `Exact`. The guard restores the previous posture on any
+        // exit.
         let _numerics = NumericsScope::enter(self.numerics);
 
         let mut bindings = Vec::new();

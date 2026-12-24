@@ -1,4 +1,5 @@
 use super::formula::Precision;
+use super::numerics::Numerics;
 
 /// The certified fidelity a kernel meets against the oracle.
 ///
@@ -6,11 +7,10 @@ use super::formula::Precision;
 /// implementation, and its fidelity states how faithful the shortcut is
 /// proven to be — and by what argument. Admission is one comparison —
 /// a kernel serves a run when its fidelity [`meets`](Fidelity::meets)
-/// the fidelity the run's [`Numerics`](crate::Numerics) posture
-/// demands — so `Exact` excluding reordering kernels is a
-/// consequence, not a special case. A demand is always
-/// `BitIdentical` or `Envelope`, the two postures; `Composed`
-/// appears only as a cell's answer, never as a demand.
+/// the run's [`Numerics`](crate::Numerics) posture — so `Exact`
+/// excluding reordering kernels is a consequence, not a special
+/// case. The relation has one type on each side: a fidelity is what
+/// a kernel is certified at, and a posture is what a run demands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fidelity {
     /// Certified to answer the reference implementation's exact
@@ -19,11 +19,11 @@ pub enum Fidelity {
     BitIdentical,
     /// Certified to answer the bits the formula's composed form
     /// answers under the run's posture: every interior shortcut
-    /// consults the same chain the composition would, so a
-    /// bit-identity demand is honored by composing on the reference
-    /// paths, and under the envelope demand the implementation is
-    /// exactly as faithful as the composition. The cell inherits
-    /// the chain's fidelity rather than certifying an absolute one.
+    /// consults the same chain the composition would, so `Exact` is
+    /// honored by composing on the reference paths, and under `Fast`
+    /// the implementation is exactly as faithful as the composition.
+    /// The cell inherits the chain's fidelity rather than certifying
+    /// an absolute one.
     Composed,
     /// Certified to answer within the documented error envelope;
     /// the kernel may reorder floating-point math.
@@ -31,17 +31,16 @@ pub enum Fidelity {
 }
 
 impl Fidelity {
-    /// Whether a kernel certified at `self` may serve where
-    /// `required` is demanded: bit identity and composition serve
-    /// everywhere — a composed implementation honors a bit-identity
-    /// demand because its interior chain declines along with
-    /// everything else — while an envelope serves only envelope
-    /// demands.
-    pub fn meets(self, required: Fidelity) -> bool {
-        match (self, required) {
+    /// Whether a kernel certified at `self` may serve a run under
+    /// `numerics`: bit identity and composition serve under every
+    /// posture — a composed implementation honors `Exact` because its
+    /// interior chain declines along with everything else — while an
+    /// envelope serves only under `Fast`.
+    pub fn meets(self, numerics: Numerics) -> bool {
+        match (self, numerics) {
             (Fidelity::BitIdentical | Fidelity::Composed, _) => true,
-            (Fidelity::Envelope, Fidelity::Envelope) => true,
-            (Fidelity::Envelope, Fidelity::BitIdentical | Fidelity::Composed) => false,
+            (Fidelity::Envelope, Numerics::Fast) => true,
+            (Fidelity::Envelope, Numerics::Exact) => false,
         }
     }
 }
@@ -81,10 +80,10 @@ impl Coverage {
         matches!(self, Coverage::Serves { .. })
     }
 
-    /// Whether a kernel exists and its fidelity meets the demand.
-    pub fn meets(self, required: Fidelity) -> bool {
+    /// Whether a kernel exists and its fidelity meets the posture.
+    pub fn meets(self, numerics: Numerics) -> bool {
         match self {
-            Coverage::Serves { fidelity, .. } => fidelity.meets(required),
+            Coverage::Serves { fidelity, .. } => fidelity.meets(numerics),
             Coverage::Absent => false,
         }
     }

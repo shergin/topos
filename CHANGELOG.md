@@ -130,6 +130,19 @@ The format is based on [Keep a Changelog], and this project adheres to
   `Fast`, now gets exact numbers, and runs slower where a backend
   or a vector `exp` or `tanh` used to serve. For speed, `lower` the
   entry and run the plan.
+- **Breaking** for element authors: the three `Elementary` hooks,
+  `gemm`, `map`, and `batch_norm`, take the posture as a second
+  parameter, `numerics: Numerics`, and answering `Some` asserts a
+  result at a fidelity that meets it. Until now a hook written
+  outside the crate was consulted under `Exact` too and could not
+  tell. To migrate, add the parameter; a kernel that reorders float
+  math or approximates answers `None` under `Numerics::Exact`, and
+  one that answers the reference bits can ignore it. With it,
+  `Fidelity::meets` and `Coverage::meets` take a `Numerics` instead of
+  a `Fidelity`, and `Numerics::fidelity` is removed: write
+  `meets(Numerics::Exact)` for `meets(Fidelity::BitIdentical)` and
+  `meets(Numerics::Fast)` for `meets(Fidelity::Envelope)`. No computed
+  result changes.
 - The whole-training-step table in `docs/acceleration.md` is
   re-measured on the current tree, one sample per cell (two for the
   default build on `mnist`): `accelerate` saves 16% of a step on

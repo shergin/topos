@@ -52,17 +52,19 @@ pub(crate) use numerics::NumericsScope;
 
 use task::Task;
 
-/// It offers a task down its formula's chain, answering `None` when
-/// every member declines: the chain's one entry point, monomorphized
-/// per task type.
+/// It offers a task down its formula's chain under `numerics`,
+/// answering `None` when every member declines: the chain's one
+/// entry point, monomorphized per task type.
 ///
-/// Admission is the fidelity rule, not a posture special case: a chain
-/// member serves only if its declared fidelity meets the fidelity the
-/// current posture demands, so `Exact` excludes every envelope
+/// The task says what to compute and the posture says how
+/// faithfully, so the answer is a function of the two arguments: no
+/// member consults the thread. Admission is the fidelity rule, not a
+/// posture special case: a chain member serves only if its declared
+/// fidelity meets `numerics`, so `Exact` excludes every envelope
 /// kernel and would admit a bit-certified one.
-pub(crate) fn offered<T: Task>(task: &T) -> Option<T::Product> {
+pub(crate) fn offered<T: Task>(task: &T, numerics: Numerics) -> Option<T::Product> {
     for &backend in T::FORMULA.chain(T::PRECISION) {
-        if !admitted(backend, T::FORMULA) {
+        if !admitted(backend, T::FORMULA, numerics) {
             continue;
         }
         if let Some(product) = task.offer(backend) {
@@ -74,14 +76,12 @@ pub(crate) fn offered<T: Task>(task: &T) -> Option<T::Product> {
     None
 }
 
-/// Returns whether the current posture admits `backend` for
-/// `formula`: its declared fidelity meets the fidelity the posture
-/// demands. It is the one admission rule, shared by the chain walk
-/// and by the payload paths that have no buffer to offer.
-pub(crate) fn admitted(backend: Backend, formula: Formula) -> bool {
-    backend
-        .coverage(formula)
-        .meets(numerics::current().fidelity())
+/// Returns whether `numerics` admits `backend` for `formula`: its
+/// declared fidelity meets the posture. It is the one admission
+/// rule, shared by the chain walk and by the payload paths that have
+/// no buffer to offer.
+pub(crate) fn admitted(backend: Backend, formula: Formula, numerics: Numerics) -> bool {
+    backend.coverage(formula).meets(numerics)
 }
 
 #[cfg(test)]

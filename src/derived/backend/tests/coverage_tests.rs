@@ -12,7 +12,7 @@ fn the_matrix_pins_every_hardware_row() {
         assert!(
             !Backend::Accelerate
                 .coverage(Formula::BatchNormTraining)
-                .meets(Fidelity::BitIdentical)
+                .meets(Numerics::Exact)
         );
     }
     // Metal has no `f64` at all.
@@ -65,8 +65,8 @@ fn the_vector_row_is_the_map_cell_alone() {
                     precisions: Precision::ALL,
                 }
             );
-            assert!(cell.meets(Fidelity::Envelope));
-            assert!(!cell.meets(Fidelity::BitIdentical));
+            assert!(cell.meets(Numerics::Fast));
+            assert!(!cell.meets(Numerics::Exact));
         } else {
             assert_eq!(cell, Coverage::Absent, "{formula:?}");
         }
@@ -102,11 +102,7 @@ fn fused_cells_name_how_they_honor_a_bit_identity_demand() {
         Formula::ReduceWindow,
         Formula::BatchNormTraining,
     ] {
-        assert!(
-            Backend::Fused
-                .coverage(formula)
-                .meets(Fidelity::BitIdentical)
-        );
+        assert!(Backend::Fused.coverage(formula).meets(Numerics::Exact));
     }
     for formula in [Formula::Gemm, Formula::Map, Formula::BatchNormInference] {
         assert_eq!(Backend::Fused.coverage(formula), Coverage::Absent);
@@ -120,24 +116,23 @@ fn the_stablehlo_column_is_total() {
     for formula in Formula::ALL {
         let cell = Backend::StableHlo.coverage(*formula);
         assert!(cell.serves(), "{formula:?} does not lower");
-        assert!(!cell.meets(Fidelity::BitIdentical));
+        assert!(!cell.meets(Numerics::Exact));
     }
 }
 
 #[test]
 fn the_fidelity_rule_is_one_comparison() {
-    assert!(Fidelity::BitIdentical.meets(Fidelity::BitIdentical));
-    assert!(Fidelity::BitIdentical.meets(Fidelity::Envelope));
-    // A composed implementation honors a bit-identity demand by
-    // composing on the reference paths.
-    assert!(Fidelity::Composed.meets(Fidelity::BitIdentical));
-    assert!(Fidelity::Composed.meets(Fidelity::Envelope));
-    assert!(Fidelity::Envelope.meets(Fidelity::Envelope));
-    assert!(!Fidelity::Envelope.meets(Fidelity::BitIdentical));
-    // The postures demand exactly the two absolute fidelities;
-    // `Composed` is a cell's answer, never a demand.
-    assert_eq!(Numerics::Exact.fidelity(), Fidelity::BitIdentical);
-    assert_eq!(Numerics::Fast.fidelity(), Fidelity::Envelope);
+    assert!(Fidelity::BitIdentical.meets(Numerics::Exact));
+    assert!(Fidelity::BitIdentical.meets(Numerics::Fast));
+    // A composed implementation honors `Exact` by composing on the
+    // reference paths.
+    assert!(Fidelity::Composed.meets(Numerics::Exact));
+    assert!(Fidelity::Composed.meets(Numerics::Fast));
+    assert!(Fidelity::Envelope.meets(Numerics::Fast));
+    assert!(!Fidelity::Envelope.meets(Numerics::Exact));
+    // A formula with no kernel meets no posture.
+    assert!(!Coverage::Absent.meets(Numerics::Exact));
+    assert!(!Coverage::Absent.meets(Numerics::Fast));
 }
 
 #[test]

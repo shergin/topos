@@ -294,5 +294,10 @@ Limits today:
 Override `Elementary::gemm` and `Elementary::map` to route a
 number type onto kernels, and `Elementary::fast` to give it a
 fast per-element reading of a map; the defaults compute on the
-built-in paths, exactly. The engine never sees this. See [The
-element is the seam](principles/element.md).
+built-in paths, exactly. The hooks, `Elementary::batch_norm`
+among them, are handed the posture as a second argument,
+`numerics: Numerics`, and answer only what meets it: a kernel that
+reorders float math or approximates answers `None` under
+`Numerics::Exact`, and the built-in path computes. The engine
+never sees this. See [The element is the
+seam](principles/element.md).

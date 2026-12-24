@@ -1,7 +1,5 @@
 use std::cell::Cell;
 
-use super::coverage::Fidelity;
-
 /// The numerics posture of an execution scope: the fidelity
 /// it demands of every kernel.
 ///
@@ -53,12 +51,15 @@ pub enum Numerics {
 }
 
 impl Numerics {
-    /// The certified fidelity this posture demands of every kernel.
-    pub fn fidelity(self) -> Fidelity {
-        match self {
-            Numerics::Exact => Fidelity::BitIdentical,
-            Numerics::Fast => Fidelity::Envelope,
-        }
+    /// Returns the posture installed for the current thread.
+    ///
+    /// It is the transport from an executor to the tensor operations
+    /// it calls, which are written as operators and cannot take a
+    /// parameter. A tensor operation reads it once, where it makes
+    /// an offer, and hands it on as an argument; nothing below that
+    /// point consults the thread.
+    pub(crate) fn current() -> Self {
+        CURRENT.with(Cell::get)
     }
 
     /// Runs `body` with the `Exact` posture installed for the current
@@ -78,14 +79,9 @@ impl Numerics {
 }
 
 thread_local! {
-    /// The posture the chain entries consult; written only through
-    /// [`NumericsScope`], so it always restores.
+    /// The posture a tensor operation reads where it makes an offer;
+    /// written only through [`NumericsScope`], so it always restores.
     static CURRENT: Cell<Numerics> = const { Cell::new(Numerics::Fast) };
-}
-
-/// Returns the posture of the current scope.
-pub(crate) fn current() -> Numerics {
-    CURRENT.with(Cell::get)
 }
 
 /// Installs a posture for the enclosing scope; dropping restores the

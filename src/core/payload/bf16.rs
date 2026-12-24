@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::fmt::{self, Debug, Display};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
-use crate::backend;
+use crate::backend::{self, Numerics};
 
 use super::gemm::{self, GemmTask};
 use super::{Differentiable, Element, Elementary};
@@ -276,7 +276,7 @@ impl Elementary for Bf16 {
     /// backend does, so the default build stays deterministic. The
     /// emitted StableHLO states the same semantic: a `dot_general`
     /// with an `f32` result type and an explicit `convert` back.
-    fn gemm(task: &GemmTask<'_, Self>) -> Option<Vec<Self>> {
+    fn gemm(task: &GemmTask<'_, Self>, numerics: Numerics) -> Option<Vec<Self>> {
         let a: Vec<f32> = task.a().iter().map(|element| element.to_f32()).collect();
         let b: Vec<f32> = task.b().iter().map(|element| element.to_f32()).collect();
         let expanded = GemmTask::new(
@@ -288,7 +288,8 @@ impl Elementary for Bf16 {
             task.k(),
             task.n(),
         );
-        let product = backend::offered(&expanded).unwrap_or_else(|| gemm::multiply(&expanded));
+        let product =
+            backend::offered(&expanded, numerics).unwrap_or_else(|| gemm::multiply(&expanded));
         Some(product.into_iter().map(Self::from_f32).collect())
     }
 }

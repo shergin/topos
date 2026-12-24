@@ -1,4 +1,4 @@
-use crate::backend::{MapTask, offered};
+use crate::backend::{MapTask, Numerics, offered};
 
 use super::Differentiable;
 use super::fast;
@@ -153,51 +153,62 @@ pub trait Elementary: Differentiable {
     }
 
     /// Offers a matrix-multiplication task to the compiled backend
-    /// chain: the acceleration seam.
+    /// chain under `numerics`: the acceleration seam.
     ///
     /// It answers `None` — compute on the built-in paths — unless the
     /// element type has a backend entry point; `f32` and `f64`
     /// forward to the chain in `backend`. Leave the default unless
     /// you are routing to a kernel; answering `Some` asserts the
-    /// row-major product of exactly the described task.
-    fn gemm(task: &GemmTask<'_, Self>) -> Option<Vec<Self>>
+    /// row-major product of exactly the described task, at a fidelity
+    /// that meets `numerics`.
+    ///
+    /// The task says what to compute and the posture says how
+    /// faithfully. Under [`Numerics::Exact`] only the bits of
+    /// [`reference::multiply`](crate::reference::multiply) may be
+    /// answered, so a kernel that reorders float math answers `None`
+    /// there.
+    fn gemm(task: &GemmTask<'_, Self>, numerics: Numerics) -> Option<Vec<Self>>
     where
         Self: Sized,
     {
-        let _ = task;
+        let _ = (task, numerics);
         None
     }
 
     /// Offers a whole-buffer elementwise transcendental to the
-    /// compiled backend chain: the seam's elementwise sibling.
+    /// compiled backend chain under `numerics`: the seam's
+    /// elementwise sibling.
     ///
     /// It answers `None` — compute element by element — unless the
     /// element type has a backend entry point; `f32` and `f64`
     /// forward to the chain in `backend`. Answering `Some` asserts
-    /// the task's operation applied to every element in order.
-    fn map(task: &MapTask<'_, Self>) -> Option<Vec<Self>>
+    /// the task's operation applied to every element in order, at a
+    /// fidelity that meets `numerics`: under [`Numerics::Exact`]
+    /// only the bits of the element's exact method.
+    fn map(task: &MapTask<'_, Self>, numerics: Numerics) -> Option<Vec<Self>>
     where
         Self: Sized,
     {
-        let _ = task;
+        let _ = (task, numerics);
         None
     }
 
     /// Offers a whole training-mode batch normalization to the
-    /// compiled backend chain: the seam's first composed-formula
-    /// hook.
+    /// compiled backend chain under `numerics`: the seam's first
+    /// composed-formula hook.
     ///
     /// It answers `None` — compute the recorded formula — unless the
     /// element type has a backend entry point; `f32` and `f64`
     /// forward to the chain in `backend`. Answering `Some` asserts
-    /// the task's whole [`Normalized`] product within the envelope;
-    /// the chain's own admission keeps the `Exact` posture on the
-    /// recorded formula.
-    fn batch_norm(task: &BatchNormTask<'_, Self>) -> Option<Normalized<Self>>
+    /// the task's whole [`Normalized`] product at a fidelity that
+    /// meets `numerics`: within the envelope under
+    /// [`Numerics::Fast`], and under [`Numerics::Exact`] only the
+    /// bits of the recorded formula.
+    fn batch_norm(task: &BatchNormTask<'_, Self>, numerics: Numerics) -> Option<Normalized<Self>>
     where
         Self: Sized,
     {
-        let _ = task;
+        let _ = (task, numerics);
         None
     }
 }
@@ -294,16 +305,16 @@ impl Elementary for f32 {
         }
     }
 
-    fn gemm(task: &GemmTask<'_, Self>) -> Option<Vec<Self>> {
-        offered(task)
+    fn gemm(task: &GemmTask<'_, Self>, numerics: Numerics) -> Option<Vec<Self>> {
+        offered(task, numerics)
     }
 
-    fn map(task: &MapTask<'_, Self>) -> Option<Vec<Self>> {
-        offered(task)
+    fn map(task: &MapTask<'_, Self>, numerics: Numerics) -> Option<Vec<Self>> {
+        offered(task, numerics)
     }
 
-    fn batch_norm(task: &BatchNormTask<'_, Self>) -> Option<Normalized<Self>> {
-        offered(task)
+    fn batch_norm(task: &BatchNormTask<'_, Self>, numerics: Numerics) -> Option<Normalized<Self>> {
+        offered(task, numerics)
     }
 }
 
@@ -378,16 +389,16 @@ impl Elementary for f64 {
         }
     }
 
-    fn gemm(task: &GemmTask<'_, Self>) -> Option<Vec<Self>> {
-        offered(task)
+    fn gemm(task: &GemmTask<'_, Self>, numerics: Numerics) -> Option<Vec<Self>> {
+        offered(task, numerics)
     }
 
-    fn map(task: &MapTask<'_, Self>) -> Option<Vec<Self>> {
-        offered(task)
+    fn map(task: &MapTask<'_, Self>, numerics: Numerics) -> Option<Vec<Self>> {
+        offered(task, numerics)
     }
 
-    fn batch_norm(task: &BatchNormTask<'_, Self>) -> Option<Normalized<Self>> {
-        offered(task)
+    fn batch_norm(task: &BatchNormTask<'_, Self>, numerics: Numerics) -> Option<Normalized<Self>> {
+        offered(task, numerics)
     }
 }
 

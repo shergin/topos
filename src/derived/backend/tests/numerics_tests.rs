@@ -9,8 +9,13 @@
 //! "the interpreter's bits are the truth": a backend serving under
 //! `Exact`, or a reference kernel drifting between targets, fails
 //! here first.
+//!
+//! It also pins the scope that carries a posture to the tensor
+//! operations: it nests, and it restores.
 
 use crate::{Backend, Element, Numerics, Tape, Tensor};
+
+use super::NumericsScope;
 
 /// FNV-1a over every element's bit pattern, in iteration order.
 fn digest<E: Element>(tensor: &Tensor<E>, bits: impl Fn(E) -> u64) -> u64 {
@@ -124,4 +129,21 @@ fn exact_f32_bits_are_identical_in_every_build() {
         PINNED,
         "exact f32 bits drifted from the pinned reference"
     );
+}
+
+#[test]
+fn the_scope_nests_and_restores() {
+    assert_eq!(Numerics::current(), Numerics::Fast);
+    {
+        let _scope = NumericsScope::enter(Numerics::Exact);
+        assert_eq!(Numerics::current(), Numerics::Exact);
+        // A nested `Fast` scope takes over, and dropping it restores
+        // the enclosing `Exact`.
+        {
+            let _inner = NumericsScope::enter(Numerics::Fast);
+            assert_eq!(Numerics::current(), Numerics::Fast);
+        }
+        assert_eq!(Numerics::current(), Numerics::Exact);
+    }
+    assert_eq!(Numerics::current(), Numerics::Fast);
 }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use static_assertions::assert_impl_all;
 
-use crate::backend::{Backend, Formula, MapTask, admitted};
+use crate::backend::{Backend, Formula, MapTask, Numerics, admitted};
 
 use super::elementary::MapOperation;
 use super::gemm;
@@ -816,8 +816,9 @@ impl<Element: Elementary> Tensor<Element> {
         exact: impl Fn(&Element) -> Element,
         fast: impl Fn(&Element) -> Element,
     ) -> Self {
+        let numerics = Numerics::current();
         if let Some(elements) = self.as_slice()
-            && let Some(mapped) = Element::map(&MapTask::new(operation, elements))
+            && let Some(mapped) = Element::map(&MapTask::new(operation, elements), numerics)
         {
             assert_eq!(
                 mapped.len(),
@@ -827,7 +828,7 @@ impl<Element: Elementary> Tensor<Element> {
             return Self::dense(self.logical_shape().clone(), mapped);
         }
         if let Some((window, layout)) = self.strided_window()
-            && let Some(mapped) = Element::map(&MapTask::new(operation, window))
+            && let Some(mapped) = Element::map(&MapTask::new(operation, window), numerics)
         {
             assert_eq!(
                 mapped.len(),
@@ -849,7 +850,7 @@ impl<Element: Elementary> Tensor<Element> {
         // whatever storage its operand has; with one compiled, a
         // buffer it takes may differ from a view it never sees,
         // within the envelope.
-        if admitted(Backend::Vector, Formula::Map) {
+        if admitted(Backend::Vector, Formula::Map, numerics) {
             return self.map(fast);
         }
         self.map(exact)
@@ -1027,14 +1028,15 @@ impl<Element: Elementary> Tensor<Element> {
             let scale_elements = scale.to_vec();
             let shift_elements = shift.to_vec();
             let epsilon_value = epsilon.iter().next().expect("epsilon holds one value");
-            if let Some(normalized) = Element::batch_norm(&BatchNormTask::new(
+            let task = BatchNormTask::new(
                 input,
                 &scale_elements,
                 &shift_elements,
                 epsilon_value,
                 batch,
                 features,
-            )) {
+            );
+            if let Some(normalized) = Element::batch_norm(&task, Numerics::current()) {
                 let feature_shape = Shape::new([features]);
                 return (
                     Self::dense(shape, normalized.output),
@@ -1156,6 +1158,7 @@ impl<Element: Elementary> Tensor<Element> {
             // the element's acceleration seam (the compiled backend
             // chain); tier two the built-in slice path. A declined
             // task costs one call answering `None`.
+            let numerics = Numerics::current();
             let mut elements = Vec::with_capacity(batches * rows * columns);
             let mut index = vec![0usize; split];
             loop {
@@ -1178,7 +1181,7 @@ impl<Element: Elementary> Tensor<Element> {
                     inner,
                     columns,
                 );
-                match Element::gemm(&task) {
+                match Element::gemm(&task, numerics) {
                     Some(product) => {
                         assert_eq!(
                             product.len(),

@@ -4,10 +4,14 @@
 //!
 //! The element here is `Audited`, an `f64` that counts how often the
 //! backend chain is offered a matrix multiplication through its `gemm`
-//! hook and answers it with the published reference kernel. The point
-//! is what the example does *not* contain: no tensor code, no
-//! derivative rules, no engine hooks — `unfold`, `backward`, plans,
-//! and the notebook all come along from the contracts alone.
+//! hook and answers it with the published reference kernel. The hook
+//! is also handed the run's *posture*, a `Numerics`: `Exact` asks for
+//! the reference bits, `Fast` lets a quicker kernel round differently.
+//! It may answer only what meets that posture.
+//!
+//! The point is what the example does *not* contain: no tensor code,
+//! no derivative rules, no engine hooks — `unfold`, `backward`,
+//! plans, and the notebook all come along from the contracts alone.
 //!
 //! This file proves the seam's hooks are consulted;
 //! `examples/dual.rs` is the research consumer of the same seam — a
@@ -150,7 +154,12 @@ impl Elementary for Audited {
     /// published reference kernel — the same bits the built-in path
     /// computes, which is what makes the differential test below
     /// meaningful.
-    fn gemm(task: &GemmTask<'_, Self>) -> Option<Vec<Self>> {
+    ///
+    /// The posture goes unread here because the reference product
+    /// meets every posture. A kernel that adds in another order, or
+    /// approximates, would answer `None` under `Numerics::Exact`, and
+    /// the built-in path would compute instead.
+    fn gemm(task: &GemmTask<'_, Self>, _numerics: Numerics) -> Option<Vec<Self>> {
         OFFERED.fetch_add(1, Ordering::Relaxed);
         Some(reference::multiply(task))
     }

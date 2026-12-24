@@ -1,4 +1,6 @@
-use crate::{Backend, Coverage, Dispatch, Elementary, Fidelity, Formula, MapOperation, Precision};
+use crate::{
+    Backend, Coverage, Dispatch, Elementary, Fidelity, Formula, MapOperation, Numerics, Precision,
+};
 
 use super::map;
 
@@ -133,7 +135,7 @@ fn the_manifest_serves_maps_at_the_envelope_and_nothing_else() {
     assert!(
         !Backend::Vector
             .coverage(Formula::Map)
-            .meets(Fidelity::BitIdentical)
+            .meets(Numerics::Exact)
     );
 }
 

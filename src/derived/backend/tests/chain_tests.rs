@@ -1,8 +1,6 @@
 use crate::{BatchNormTask, GemmTask, MapOperation, Tensor};
 
-use super::{
-    Backend, Formula, MapTask, Numerics, NumericsScope, Precision, Service, admitted, offered,
-};
+use super::{Backend, Formula, MapTask, Numerics, Precision, Service, admitted, offered};
 
 /// A square extent whose product's `2 * m * n * k` flops reach every
 /// backend's gemm threshold (the highest is metal's `1 << 25`,
@@ -42,7 +40,7 @@ fn the_chain_accepts_exactly_when_a_member_is_available() {
         GEMM_EXTENT,
     );
     assert_eq!(
-        offered(&task32).is_some(),
+        offered(&task32, Numerics::Fast).is_some(),
         a_member_is_available(Formula::Gemm, Precision::F32)
     );
 
@@ -58,19 +56,27 @@ fn the_chain_accepts_exactly_when_a_member_is_available() {
         GEMM_EXTENT,
     );
     assert_eq!(
-        offered(&task64).is_some(),
+        offered(&task64, Numerics::Fast).is_some(),
         a_member_is_available(Formula::Gemm, Precision::F64)
     );
 
     let elements32 = vec![0.5_f32; MAP_LENGTH];
     assert_eq!(
-        offered(&MapTask::new(MapOperation::Tanh, &elements32)).is_some(),
+        offered(
+            &MapTask::new(MapOperation::Tanh, &elements32),
+            Numerics::Fast
+        )
+        .is_some(),
         a_member_is_available(Formula::Map, Precision::F32)
     );
 
     let elements64 = vec![0.5_f64; MAP_LENGTH];
     assert_eq!(
-        offered(&MapTask::new(MapOperation::Tanh, &elements64)).is_some(),
+        offered(
+            &MapTask::new(MapOperation::Tanh, &elements64),
+            Numerics::Fast
+        )
+        .is_some(),
         a_member_is_available(Formula::Map, Precision::F64)
     );
 
@@ -81,28 +87,20 @@ fn the_chain_accepts_exactly_when_a_member_is_available() {
         .collect();
     let ones32 = vec![1.0_f32; 64];
     assert_eq!(
-        offered(&BatchNormTask::new(
-            &normalize32,
-            &ones32,
-            &ones32,
-            1.0e-5_f32,
-            64,
-            64
-        ))
+        offered(
+            &BatchNormTask::new(&normalize32, &ones32, &ones32, 1.0e-5_f32, 64, 64),
+            Numerics::Fast
+        )
         .is_some(),
         a_member_is_available(Formula::BatchNormTraining, Precision::F32)
     );
     let normalize64: Vec<f64> = normalize32.iter().map(|&value| value as f64).collect();
     let ones64 = vec![1.0_f64; 64];
     assert_eq!(
-        offered(&BatchNormTask::new(
-            &normalize64,
-            &ones64,
-            &ones64,
-            1.0e-5_f64,
-            64,
-            64
-        ))
+        offered(
+            &BatchNormTask::new(&normalize64, &ones64, &ones64, 1.0e-5_f64, 64, 64),
+            Numerics::Fast
+        )
         .is_some(),
         a_member_is_available(Formula::BatchNormTraining, Precision::F64)
     );
@@ -113,7 +111,6 @@ fn the_exact_posture_admits_no_envelope_kernel() {
     // Every chain member's cell is envelope-fidelity today, so under
     // `Exact` the fidelity rule empties the chain and the reference paths
     // compute — the old decline-by-fiat, now a consequence.
-    let _scope = NumericsScope::enter(Numerics::Exact);
     let a = vec![0.5_f32; GEMM_EXTENT * GEMM_EXTENT];
     let b = a.clone();
     let task = GemmTask::new(
@@ -125,9 +122,15 @@ fn the_exact_posture_admits_no_envelope_kernel() {
         GEMM_EXTENT,
         GEMM_EXTENT,
     );
-    assert_eq!(offered(&task), None);
+    assert_eq!(offered(&task, Numerics::Exact), None);
     let elements = vec![0.5_f32; MAP_LENGTH];
-    assert_eq!(offered(&MapTask::new(MapOperation::Tanh, &elements)), None);
+    assert_eq!(
+        offered(
+            &MapTask::new(MapOperation::Tanh, &elements),
+            Numerics::Exact
+        ),
+        None
+    );
 }
 
 /// A dense `f32` map operand short enough that no hardware backend's
@@ -173,20 +176,27 @@ fn the_exact_posture_computes_a_small_map_on_the_reference_path() {
 }
 
 #[test]
-fn admission_follows_the_posture() {
-    assert!(admitted(Backend::Vector, Formula::Map));
-    {
-        let _scope = NumericsScope::enter(Numerics::Exact);
-        assert!(!admitted(Backend::Vector, Formula::Map));
-        // A nested `Fast` scope admits again, and dropping it restores
-        // the enclosing `Exact`.
-        {
-            let _inner = NumericsScope::enter(Numerics::Fast);
-            assert!(admitted(Backend::Vector, Formula::Map));
-        }
-        assert!(!admitted(Backend::Vector, Formula::Map));
-    }
-    assert!(admitted(Backend::Vector, Formula::Map));
+fn admission_is_decided_by_the_posture_argument() {
+    assert!(admitted(Backend::Vector, Formula::Map, Numerics::Fast));
+    assert!(!admitted(Backend::Vector, Formula::Map, Numerics::Exact));
     // A formula the vector rung does not cover is never admitted.
-    assert!(!admitted(Backend::Vector, Formula::Gemm));
+    assert!(!admitted(Backend::Vector, Formula::Gemm, Numerics::Fast));
+    assert!(!admitted(Backend::Vector, Formula::Gemm, Numerics::Exact));
+}
+
+#[test]
+fn the_offer_follows_its_argument_and_not_the_thread() {
+    // Each offer runs under the opposite ambient posture, so a chain
+    // that consulted the thread would answer the other way.
+    let elements = [0.5_f32; 48];
+    let task = MapTask::new(MapOperation::Tanh, &elements);
+    Numerics::exactly(|| {
+        assert_eq!(Numerics::current(), Numerics::Exact);
+        let mapped = offered(&task, Numerics::Fast).expect("the vector rung serves `tanh`");
+        assert_eq!(mapped.len(), elements.len());
+        assert!(admitted(Backend::Vector, Formula::Map, Numerics::Fast));
+    });
+    assert_eq!(Numerics::current(), Numerics::Fast);
+    assert_eq!(offered(&task, Numerics::Exact), None);
+    assert!(!admitted(Backend::Vector, Formula::Map, Numerics::Exact));
 }

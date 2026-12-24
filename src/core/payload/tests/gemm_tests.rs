@@ -1,6 +1,6 @@
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
-use crate::{Bf16, Differentiable, Elementary, Numerics, Tensor};
+use crate::{Bf16, Differentiable, Elementary, MapTask, Numerics, Tensor};
 
 use super::{GemmTask, multiply, multiply_into};
 
@@ -831,7 +831,7 @@ impl Elementary for Probe {
     fn step(&self, threshold: &Self) -> Self {
         Probe(if self.0 >= threshold.0 { 1.0 } else { 0.0 })
     }
-    fn gemm(task: &GemmTask<'_, Self>) -> Option<Vec<Self>> {
+    fn gemm(task: &GemmTask<'_, Self>, _numerics: Numerics) -> Option<Vec<Self>> {
         Some(vec![Probe(42.0); task.m() * task.n()])
     }
 }
@@ -948,10 +948,10 @@ impl Elementary for LyingProbe {
     fn step(&self, threshold: &Self) -> Self {
         LyingProbe(if self.0 >= threshold.0 { 1.0 } else { 0.0 })
     }
-    fn gemm(task: &GemmTask<'_, Self>) -> Option<Vec<Self>> {
+    fn gemm(task: &GemmTask<'_, Self>, _numerics: Numerics) -> Option<Vec<Self>> {
         Some(vec![LyingProbe(42.0); task.m() * task.n() - 1])
     }
-    fn map(task: &crate::MapTask<'_, Self>) -> Option<Vec<Self>> {
+    fn map(task: &MapTask<'_, Self>, _numerics: Numerics) -> Option<Vec<Self>> {
         Some(vec![LyingProbe(42.0); task.elements().len() - 1])
     }
 }

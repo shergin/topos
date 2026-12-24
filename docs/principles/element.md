@@ -74,5 +74,7 @@ vocabulary.
 `Differentiable` plus `Elementary`. Built-ins: `f32`, `f64`,
 `Bf16`. `Recordable` is the vocabulary a rule may call (`Tensor`
 computes, `Trace` records). `Emittable` and `Sample` are further
-element contracts. `reference` is how an out-of-tree element
-grades a kernel. This section may rot; the rest must not.
+element contracts. The hooks are `Elementary::gemm`, `map`, and
+`batch_norm`; each is handed the run's `Numerics` and answers only
+what meets it. `reference` is how an out-of-tree element grades a
+kernel. This section may rot; the rest must not.
