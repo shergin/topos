@@ -8,7 +8,9 @@
 //! checks the same numbers, so this is the cross-build spelling of
 //! "the interpreter's bits are the truth": a backend serving under
 //! `Exact`, or a reference kernel drifting between targets, fails
-//! here first.
+//! here first. The same graph under a `Portable` plan is pinned the
+//! same way, because that posture makes the same promise for its own
+//! bits.
 //!
 //! It also pins the rule for direct tensor calls: outside any scope
 //! they compute the reference bits, and `Numerics::scope` licenses an
@@ -18,7 +20,9 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::thread;
 
-use crate::{Backend, Element, Elementary, Formula, Numerics, Tape, Tensor};
+use crate::{
+    Backend, Element, Elementary, Formula, MapOperation, Network, Numerics, Symbol, Tape, Tensor,
+};
 
 use super::NumericsScope;
 
@@ -42,13 +46,9 @@ fn dense(index: usize, seed: u64) -> f64 {
     (mixed as f64 - 1000.0) / 500.0
 }
 
-/// The digests of `product`, `activated`, and `loss`, in that order,
-/// through `Network::forward` and through an `Exact` plan — both
-/// must answer the pinned reference bits.
-fn exact_digests<E: Element>(
-    make: impl Fn(f64) -> E + Copy,
-    bits: impl Fn(E) -> u64 + Copy,
-) -> [u64; 3] {
+/// Records the graph the pinned digests read, and returns it with the
+/// symbols of its product, its `tanh`, its log-softmax, and its loss.
+fn pinned_network<E: Element>(make: impl Fn(f64) -> E + Copy) -> (Network<E>, [Symbol; 4]) {
     let tape: Tape<E> = Tape::new();
     let inputs = tape.leaf(Tensor::new(
         [64, 128],
@@ -65,13 +65,28 @@ fn exact_digests<E: Element>(
     // 2 * 64 * 128 * 96 = 1.57M FLOPs and 6144 map elements: above
     // the host backends' gemm and map thresholds, so under `Fast`
     // these would be served and the digests would depend on the
-    // build. Under the exact roads they must not be.
+    // build. Under `Exact` and `Portable` they must not be.
     let product = inputs.matmul(weights);
     let activated = product.tanh();
     let scores = activated.log_softmax(1);
     let loss = (scores * scores).sum();
-    let [product, activated, loss] = [product.symbol(), activated.symbol(), loss.symbol()];
-    let network = tape.into_network();
+    let symbols = [
+        product.symbol(),
+        activated.symbol(),
+        scores.symbol(),
+        loss.symbol(),
+    ];
+    (tape.into_network(), symbols)
+}
+
+/// The digests of `product`, `activated`, and `loss`, in that order,
+/// through `Network::forward` and through an `Exact` plan — both
+/// must answer the pinned reference bits.
+fn exact_digests<E: Element>(
+    make: impl Fn(f64) -> E + Copy,
+    bits: impl Fn(E) -> u64 + Copy,
+) -> [u64; 3] {
+    let (network, [product, activated, _, loss]) = pinned_network(make);
     let parameters = network.parameters();
 
     let plan = network
@@ -140,6 +155,137 @@ fn exact_f32_bits_are_identical_in_every_build() {
     );
 }
 
+/// The digests of `product`, `activated`, and `scores`, in that order,
+/// through a `Portable` plan, whose product comes from the reference
+/// path and whose maps come from the crate's own vector kernels in
+/// every build. The loss is left out: its sum rounds the kernels'
+/// last-place differences away.
+///
+/// The callers scale the payload down, so that the products stay where
+/// `tanh` is not saturated. The maps must then depart from the
+/// reference somewhere, or a digest would pin nothing of the kernels.
+fn portable_digests<E: Element>(
+    make: impl Fn(f64) -> E + Copy,
+    bits: impl Fn(E) -> u64 + Copy,
+) -> [u64; 3] {
+    let (network, [product, activated, scores, _]) = pinned_network(make);
+    let parameters = network.parameters();
+    let plan = network
+        .entry([scores])
+        .observe([product, activated])
+        .lower(Numerics::Portable);
+    let run = plan.forward(&parameters, []);
+    let reference = network.forward(&parameters, []);
+    let symbols = [product, activated, scores];
+    let digests = symbols.map(|symbol| digest(run.of(symbol), bits));
+    let exact = symbols.map(|symbol| digest(reference.of(symbol), bits));
+    assert_eq!(digests[0], exact[0], "a product is the reference product");
+    assert_ne!(digests[1], exact[1], "`tanh` answered the reference bits");
+    assert_ne!(
+        digests[2], exact[2],
+        "`log_softmax` answered the reference bits"
+    );
+    digests
+}
+
+#[test]
+fn portable_f64_bits_are_identical_in_every_build() {
+    // Recorded from the default build on 2026-12-23; every feature
+    // build and platform must reproduce them.
+    const PINNED: [u64; 3] = [
+        0x4E53_A366_A773_52C3,
+        0x5805_6CD7_A264_AB85,
+        0x4DD8_5E7D_1B50_E822,
+    ];
+    assert_eq!(
+        portable_digests::<f64>(|value| value / 8.0, f64::to_bits),
+        PINNED,
+        "portable f64 bits drifted from the pinned run"
+    );
+}
+
+#[test]
+fn portable_f32_bits_are_identical_in_every_build() {
+    // Recorded from the default build on 2026-12-23; every feature
+    // build and platform must reproduce them.
+    const PINNED: [u64; 3] = [
+        0x33E3_6FA0_7A6A_C54D,
+        0x61FE_0588_047C_CB5B,
+        0xEC82_322C_7652_465E,
+    ];
+    assert_eq!(
+        portable_digests::<f32>(
+            |value| (value / 8.0) as f32,
+            |element| u64::from(element.to_bits())
+        ),
+        PINNED,
+        "portable f32 bits drifted from the pinned run"
+    );
+}
+
+/// Asserts that a `Portable` and a `Fast` plan of a model with `tanh`
+/// and `exp` compute the same bits, forward and backward, and that an
+/// `Exact` plan does not, so the kernels are really in play.
+#[cfg(not(any(
+    feature = "accelerate",
+    feature = "metal",
+    feature = "simd",
+    feature = "cuda"
+)))]
+fn assert_portable_is_fast<E: Element>(
+    make: impl Fn(f64) -> E + Copy,
+    bits: impl Fn(E) -> u64 + Copy,
+) {
+    let tape: Tape<E> = Tape::new();
+    let values = |rows: usize, columns: usize, seed| {
+        let elements: Vec<E> = (0..rows * columns)
+            .map(|index| make(dense(index, seed)))
+            .collect();
+        Tensor::new([rows, columns], elements)
+    };
+    let inputs = tape.leaf(values(64, 32, 1));
+    let weights = tape.parameter(values(32, 48, 2));
+    let hidden = inputs.matmul(weights).tanh();
+    let grown = hidden.exp();
+    let loss = grown.log_softmax(1).sum();
+    let weights = weights.symbol();
+    let [hidden, grown, loss] = [hidden.symbol(), grown.symbol(), loss.symbol()];
+    let network = tape.into_network();
+    let parameters = network.parameters();
+
+    let answers = |numerics| {
+        let plan = network
+            .entry([loss])
+            .observe([hidden, grown])
+            .backward()
+            .lower(numerics);
+        let run = plan.forward(&parameters, []);
+        let gradients = run.backward(loss).parameters(&parameters);
+        [
+            run.of(hidden),
+            run.of(grown),
+            run.of(loss),
+            gradients.of(weights),
+        ]
+        .map(|tensor| tensor.iter().map(bits).collect::<Vec<u64>>())
+    };
+    let portable = answers(Numerics::Portable);
+    assert_eq!(portable, answers(Numerics::Fast));
+    assert_ne!(portable, answers(Numerics::Exact));
+}
+
+#[cfg(not(any(
+    feature = "accelerate",
+    feature = "metal",
+    feature = "simd",
+    feature = "cuda"
+)))]
+#[test]
+fn portable_and_fast_agree_where_no_hardware_backend_is_compiled() {
+    assert_portable_is_fast::<f64>(|value| value, f64::to_bits);
+    assert_portable_is_fast::<f32>(|value| value as f32, |element| u64::from(element.to_bits()));
+}
+
 #[test]
 fn the_scope_nests_and_restores() {
     assert_eq!(Numerics::current(), Numerics::Exact);
@@ -197,6 +343,20 @@ fn a_direct_map_outside_any_scope_computes_the_reference() {
     assert!(!services.is_empty());
     for service in &services {
         assert_eq!(service.backend, None, "{service:?}");
+    }
+}
+
+#[test]
+fn a_direct_map_inside_a_portable_scope_takes_the_vector_kernel() {
+    let operand = operand();
+    let (mapped, services) = Backend::tallied(|| Numerics::Portable.scope(|| operand.tanh()));
+    assert_eq!(
+        bits(&mapped),
+        elementwise(&operand, |element| element.fast(MapOperation::Tanh))
+    );
+    assert!(!services.is_empty());
+    for service in &services {
+        assert_eq!(service.backend, Some(Backend::Vector), "{service:?}");
     }
 }
 

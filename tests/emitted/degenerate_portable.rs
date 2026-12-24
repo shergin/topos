@@ -18,7 +18,7 @@
 /// - node 20, shaped `[2, 3]`
 #[rustfmt::skip]
 #[allow(clippy::all)]
-pub fn degenerate_fast<E: topos::Element + Copy>(
+pub fn degenerate_portable<E: topos::Element + Copy>(
     sources: &topos::Sources<E>,
     input_0: &[E; 6],
 ) -> ([E; 2], [E; 6], [E; 4], [E; 1], [E; 3], [E; 4], [E; 6], [E; 6]) {

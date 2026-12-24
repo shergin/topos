@@ -1,9 +1,9 @@
 //! The oracle walkthrough through the public surface alone: record,
-//! seal, describe, differentiate, lower under both numerics postures,
+//! seal, describe, differentiate, lower under every numerics posture,
 //! and emit — every call through `topos::` re-exports, which is the
 //! vantage from which a seam closure or a missing export is visible.
-//! An `Exact` plan answers the oracle's bits; a `Fast` plan answers
-//! within the envelope of them.
+//! An `Exact` plan answers the oracle's bits; a `Portable`
+//! and a `Fast` plan answer within the envelope of them.
 
 use topos::{Entry, Numerics, Opcode, Tape, Tensor};
 
@@ -36,17 +36,18 @@ fn the_stack_walks_end_to_end_through_the_public_surface() {
     let run = network.forward(&parameters, []);
     let oracle = run.backward(loss).parameters(&parameters);
 
-    // Under `Fast` the plan's `tanh` is the vectorized kernel, within
-    // two units in the last place of the reference, so a `Fast` plan
-    // answers within this envelope of the oracle, elementwise.
+    // Under `Portable` and `Fast` the plan's `tanh` is a vectorized
+    // kernel, within two units in the last place of the reference, so
+    // such a plan answers within this envelope of the oracle,
+    // elementwise.
     let within_envelope = |actual: f32, expected: f32| {
         (actual - expected).abs() <= 4.0 * f32::EPSILON * (1.0 + expected.abs())
     };
 
-    // Lower under both postures: the `Exact` plan must answer the
-    // oracle's bits and the `Fast` plan its envelope, and both
-    // describes must be spec lines plus liveness.
-    for numerics in [Numerics::Exact, Numerics::Fast] {
+    // Lower under every posture: the `Exact` plan must answer the
+    // oracle's bits and the other two its envelope, and every
+    // describe must be spec lines plus liveness.
+    for numerics in [Numerics::Exact, Numerics::Portable, Numerics::Fast] {
         let plan = network.compile(Entry::roots(adjoints.roots()).observe([loss]), numerics);
         let planned = plan.forward(&parameters, []);
         let planned_loss = planned.of(loss).scalar();
@@ -66,7 +67,7 @@ fn the_stack_walks_end_to_end_through_the_public_surface() {
                     .collect();
                 assert_eq!(recorded_bits, oracle_bits);
             }
-            Numerics::Fast => {
+            Numerics::Portable | Numerics::Fast => {
                 assert!(within_envelope(planned_loss, run.of(loss).scalar()));
                 for (actual, expected) in recorded.iter().zip(&oracle_gradients) {
                     assert!(

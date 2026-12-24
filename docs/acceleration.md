@@ -7,14 +7,15 @@ to call, nothing to configure. Whatever a backend declines, the
 interpreter still runs. Features change speed, not which programs
 you can write.
 
-The interpreter's bits stay the spec. A faster kernel that reorders
-float math or approximates a function is a labeled `Fast` run,
-never a silent effect of a feature flag. A plan has no default
+The interpreter's bits stay the spec. A faster kernel that
+approximates a function or reorders float math is a labeled
+`Portable` or `Fast` run, never a silent effect of a feature flag. A plan has no default
 posture (the fidelity its runs demand of their kernels): you name
 one when you lower the entry. Tensor arithmetic outside a run
-computes the interpreter's bits unless you put it in a `Fast`
-scope. A `Fast` plan differs from the interpreter wherever a model
-takes an `exp` or a `tanh`; see [Fast and exact](#fast-and-exact).
+computes the interpreter's bits unless you put it in a `Portable`
+or a `Fast` scope. A plan under either one differs from the
+interpreter wherever a model takes an `exp` or a `tanh`; see
+[Fast and exact](#fast-and-exact).
 
 The tables are a snapshot from one Apple M1 Pro. They show
 order-of-magnitude and which rung wins, not a promise for your
@@ -44,20 +45,21 @@ product does not pay compilation.
 
 | feature | speeds | where |
 |---|---|---|
-| default | auto-vectorized slices; vector `exp`/`tanh` under `Fast` | everywhere |
+| default | auto-vectorized slices; vector `exp`/`tanh` under `Portable` and `Fast` | everywhere |
 | `simd` | dense `f32`/`f64` products | everywhere (the Linux story) |
 | `accelerate` | products, maps, batch-norm | macOS; a stub elsewhere |
 | `metal` | large `f32` products and maps | macOS; a stub elsewhere |
 | `cuda` | large `f32`/`f64` products | Linux; experimental |
 
 **Default.** Pure Rust. Dense products on a slice path shaped for
-the auto-vectorizer; bit-identical to the naive loop. Under `Fast`,
-`exp` and `tanh` maps (including the `exp` inside softmax and
+the auto-vectorizer; bit-identical to the naive loop. Under
+`Portable` and `Fast`, `exp` and `tanh` maps (including the `exp` inside softmax and
 cross-entropy) run on the crate's own branch-free kernels
 (`Backend::Vector`), several times faster than the scalar `libm`
 reference and within 2 ulp of it (a ulp, unit in the last place,
-is the gap between adjacent floats). They close every map chain,
-so a hardware backend that declines a map hands it to them.
+is the gap between adjacent floats). Under `Fast` they close every
+map chain, so a hardware backend that declines a map hands it to
+them; under `Portable` they are the whole chain.
 
 **`simd`.** Portable CPU microkernels (`matrixmultiply`),
 single-threaded, AVX-512 / AVX2 / NEON at run time. Transposed
@@ -99,7 +101,8 @@ it streams rows as before. `cargo bench --bench gemm -- square`
 reproduces it.
 
 The default and `simd` maps are the crate's vector `tanh` under
-`Fast`, measured by `cargo bench --bench elementwise -- tanh` (2M
+`Fast` (in these two builds `Portable` runs the same kernel),
+measured by `cargo bench --bench elementwise -- tanh` (2M
 elements); the scalar `libm` path, which `Exact` runs, measures
 0.14 Gelem/s on the same bench, as its `tanh-exact` case. The table
 used to quote 0.4 for it, from an 8M-element sweep that is not in
@@ -137,9 +140,25 @@ records broadcasts explicitly; nothing broadcasts by accident.
 
 ## Fast and exact
 
-Results are a function of the payloads, the compiled features,
-the numerics posture, and the machine. Two identical runs of one
-binary never disagree.
+The posture you name decides what a result may depend on, besides
+the model and its numbers. There are three, and each one allows
+everything the one above it allows:
+
+| posture | the bits depend on | which kernels may serve |
+|---|---|---|
+| `Numerics::Exact` | the spec and the payloads | the reference paths |
+| `Numerics::Portable` | and the crate version | and the crate's own vector `exp` and `tanh` |
+| `Numerics::Fast` | and the features and the machine | and the hardware backends |
+
+Two identical runs of one binary never disagree, under any of
+them. Across builds and releases:
+
+- `Exact` bits never change, short of a breaking change to the
+  spec itself.
+- `Portable` bits change only in a release whose changelog names
+  the kernel that changed. Every build of one release computes the
+  same ones, on every machine.
+- `Fast` bits may change with any build.
 
 `Network::forward` — whole-spec evaluation, the proving road — is
 exact by construction: its bits are the same in every build, on
@@ -150,17 +169,25 @@ call outside a run (`a.matmul(&b)`, `x.tanh()`, an optimizer step)
 cannot take one, so it computes those same reference bits and
 engages no backend, whatever features are on.
 `Numerics::Fast.scope(|| ...)` marks an extent where the backends
-may serve direct calls.
+may serve direct calls, and `Numerics::Portable.scope(|| ...)` one
+where only the crate's own vector kernels may.
 
-What `Fast` gives up is bit-identity with that oracle, in two
-ways. Hardware backends reassociate sums. And in every build, the
-default one included, `exp` and `tanh` (so also `softmax`, `log_softmax`,
-`logsumexp`, and `cross_entropy`) run on the vector kernels, each
-result within 2 ulp of `libm`'s. Every other operation in the
-default build still answers the interpreter's bits under `Fast`.
+`Portable` gives up bit-identity with that oracle in one place:
+`exp` and `tanh` (so also `softmax`, `log_softmax`, `logsumexp`,
+and `cross_entropy`) run on the vector kernels, each result within
+2 ulp of `libm`'s. The kernels are plain arithmetic that every
+target rounds the same way, with no size threshold and no feature
+to switch them, so the answer is the same everywhere. Every other
+operation still answers the interpreter's bits.
+
+`Fast` gives up one thing more: it lets the hardware backends
+serve, and they reassociate sums. In a build with no backend
+feature there is none to serve, so `Fast` and `Portable` agree bit
+for bit.
+
 `Exact` restores those bits in the same process — a labeled
 choice, not a feature flag — and `Numerics::Exact.scope(|| ...)`
-does the same for direct calls inside a `Fast` scope.
+does the same for direct calls inside a wider scope.
 
 Measured on the same M1 Pro, against `libm` (all `f32` inputs
 checked exhaustively, `f64` sampled):
@@ -184,6 +211,7 @@ loop at SSE2.
 
 ```rust
 let exact = network.entry([loss]).lower(Numerics::Exact);
+let portable = network.entry([loss]).lower(Numerics::Portable);
 let fast = network.entry([loss]).lower(Numerics::Fast);
 
 // An optimizer step is host-side arithmetic: the reference bits.
@@ -268,24 +296,34 @@ arithmetic grows.
 
 The function reorders no sum, and it follows the plan's posture.
 Emitted from an `Exact` plan, it returns the bits of
-`Network::forward`, not an approximation. Emitted from a `Fast`
-plan, it writes every `exp` and `tanh` with the
-vector kernels, inside its own loops; it then equals a `Fast` plan
-run in the default build bit for bit, and a model with no `exp` or
-`tanh` (the ReLU networks above) still gets the interpreter's
-bits. The emitted files under [`tests/emitted/`](../tests/emitted/)
-are checked in, emitted from both postures, and the test suite
-compiles them and compares their results bitwise, in `f32` and
-`f64`: with the interpreter for `Exact` plans, and with a `Fast`
-plan run for `Fast` ones.
+`Network::forward`, not an approximation. Emitted from a
+`Portable` plan, it writes every `exp` and `tanh` with the vector
+kernels, inside its own loops; it then equals that plan's run bit
+for bit, in every build, and a model with no `exp` or `tanh` (the
+ReLU networks above) still gets the interpreter's bits. There is
+no third kind: emitted code never calls a hardware backend, so a
+`Fast` plan writes the same function as a `Portable` one.
+
+If a model with `tanh` or `exp` must replay exactly what it
+served, lower it under `Portable`. That is the posture that gives
+both the fast kernels and the equality: re-running a logged request
+through the plan, on another machine or with a backend feature on,
+returns the bits the emitted function returned. A `Fast` plan
+promises that only where no backend feature is compiled.
+
+The emitted files under [`tests/emitted/`](../tests/emitted/) are
+checked in, in both readings, and the test suite compiles them and
+compares their results bitwise, in `f32` and `f64`: with the
+interpreter for `Exact` plans, and with a run of the same plan for
+`Portable` ones.
 
 The same machine, a `[32, 64, 32, 1]` tanh network, `f32`, one
-sample per call:
+sample per call, in the default build:
 
 | posture | `Plan::forward` | emitted function |
 |---|---|---|
 | `Exact` | 2.9 µs | 980 ns |
-| `Fast` | 2.3 µs | 350 ns |
+| `Portable`, which `Fast` equals in this build | 2.3 µs | 350 ns |
 
 Limits today:
 
@@ -310,11 +348,14 @@ Limits today:
 
 Override `Elementary::gemm` and `Elementary::map` to route a
 number type onto kernels, and `Elementary::fast` to give it a
-fast per-element reading of a map; the defaults compute on the
+fast per-element reading of a map (a function of its argument
+alone, because `Portable` promises that); the defaults compute on the
 built-in paths, exactly. The hooks, `Elementary::batch_norm`
 among them, are handed the posture as a second argument,
 `numerics: Numerics`, and answer only what meets it: a kernel that
 reorders float math or approximates answers `None` under
-`Numerics::Exact`, and the built-in path computes. The engine
+`Numerics::Exact`, and under `Numerics::Portable` too unless its
+bits are the same in every build and on every machine. The built-in
+path computes instead. The engine
 never sees this. See [The element is the
 seam](principles/element.md).

@@ -15,7 +15,7 @@
 /// - node 28, shaped `[5, 3]`
 #[rustfmt::skip]
 #[allow(clippy::all)]
-pub fn embedding_fast<E: topos::Element + Copy>(
+pub fn embedding_portable<E: topos::Element + Copy>(
     sources: &topos::Sources<E>,
     input_0: &[usize; 4],
 ) -> ([E; 12], [E; 1], [E; 35], [E; 30], [E; 15]) {

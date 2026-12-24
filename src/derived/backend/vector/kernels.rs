@@ -1,5 +1,5 @@
 //! The vector backend: whole-buffer maps through the element's own
-//! `Fast` reading.
+//! `fast` reading.
 //!
 //! One loop per operation over a plain slice, each calling
 //! [`Elementary::fast`] with the operation fixed, so the element's

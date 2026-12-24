@@ -111,14 +111,14 @@ fn the_operation_list_is_complete() {
 }
 
 #[test]
-fn the_manifest_serves_maps_at_the_envelope_and_nothing_else() {
+fn the_manifest_serves_portable_maps_and_nothing_else() {
     for formula in Formula::ALL {
         let coverage = Backend::Vector.coverage(*formula);
         match formula {
             Formula::Map => assert_eq!(
                 coverage,
                 Coverage::Serves {
-                    fidelity: Fidelity::Envelope,
+                    fidelity: Fidelity::Portable,
                     precisions: Precision::ALL,
                 }
             ),
@@ -132,11 +132,10 @@ fn the_manifest_serves_maps_at_the_envelope_and_nothing_else() {
     for precision in Precision::ALL {
         assert!(Backend::Vector.serves(Formula::Map, *precision));
     }
-    assert!(
-        !Backend::Vector
-            .coverage(Formula::Map)
-            .meets(Numerics::Exact)
-    );
+    let maps = Backend::Vector.coverage(Formula::Map);
+    assert!(!maps.meets(Numerics::Exact));
+    assert!(maps.meets(Numerics::Portable));
+    assert!(maps.meets(Numerics::Fast));
 }
 
 #[test]

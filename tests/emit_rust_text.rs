@@ -52,7 +52,7 @@ fn emitted_path(name: &str) -> PathBuf {
 
 /// Returns whether `case` records a map: an elementwise
 /// transcendental, or a `log_softmax` or `logsumexp`, which `softmax`
-/// composes. Only these read differently under the two postures.
+/// composes. Only these tell the two emitted readings apart.
 fn has_maps<E: Literal>(case: &Case<E>) -> bool {
     case.exact_plan().nodes().any(|node| {
         matches!(
@@ -62,15 +62,15 @@ fn has_maps<E: Literal>(case: &Case<E>) -> bool {
     })
 }
 
-/// Returns the name of the function emitted from the `Fast` plan of
-/// the case `name`.
-fn fast_name(name: &str) -> String {
-    format!("{name}_fast")
+/// Returns the name of the function emitted from the `Portable` plan
+/// of the case `name`.
+fn portable_name(name: &str) -> String {
+    format!("{name}_portable")
 }
 
 /// Returns the checked-in functions of `case`: its `Exact` text under
-/// `name`, and, for a case with maps, its `Fast` text under
-/// `name_fast`.
+/// `name`, and, for a case with maps, its `Portable` text under
+/// `name_portable`.
 fn emitted_files<E: Literal>(name: &str, case: &Case<E>) -> Vec<(String, String)> {
     let emit = |plan: Plan<E>, name: &str| {
         plan.emit_rust(name)
@@ -78,9 +78,9 @@ fn emitted_files<E: Literal>(name: &str, case: &Case<E>) -> Vec<(String, String)
     };
     let mut files = vec![(name.to_string(), emit(case.exact_plan(), name))];
     if has_maps(case) {
-        let fast = fast_name(name);
-        let text = emit(case.fast_plan(), &fast);
-        files.push((fast, text));
+        let portable = portable_name(name);
+        let text = emit(case.portable_plan(), &portable);
+        files.push((portable, text));
     }
     files
 }
@@ -136,12 +136,12 @@ fn emitted_text_matches_the_checked_in_files() {
 }
 
 #[test]
-fn no_fast_file_is_checked_in_for_a_case_without_maps() {
+fn no_portable_file_is_checked_in_for_a_case_without_maps() {
     for (name, case) in catalog::<f64>() {
         if has_maps(&case) {
             continue;
         }
-        let path = emitted_path(&fast_name(name));
+        let path = emitted_path(&portable_name(name));
         assert!(!path.exists(), "{name} has no maps, yet {path:?} exists");
     }
 }
@@ -166,7 +166,7 @@ fn emitted_text_is_independent_of_the_element() {
 }
 
 #[test]
-fn a_case_without_maps_reads_alike_under_both_postures() {
+fn a_case_without_maps_reads_alike_in_both_readings() {
     for (name, case) in catalog::<f64>() {
         if has_maps(&case) {
             continue;
@@ -175,19 +175,19 @@ fn a_case_without_maps_reads_alike_under_both_postures() {
             .exact_plan()
             .emit_rust(name)
             .expect("the exact plan emits");
-        let fast = case
-            .fast_plan()
+        let portable = case
+            .portable_plan()
             .emit_rust(name)
-            .expect("the fast plan emits");
+            .expect("the portable plan emits");
         assert_eq!(
-            fast, exact,
+            portable, exact,
             "{name}: the posture changed a text without maps"
         );
     }
 }
 
 #[test]
-fn a_fast_text_is_the_exact_text_with_fast_maps() {
+fn a_portable_text_is_the_exact_text_with_fast_maps() {
     for (name, case) in catalog::<f64>() {
         if !has_maps(&case) {
             continue;
@@ -196,22 +196,37 @@ fn a_fast_text_is_the_exact_text_with_fast_maps() {
             .exact_plan()
             .emit_rust(name)
             .expect("the exact plan emits");
-        let fast = case
-            .fast_plan()
+        let portable = case
+            .portable_plan()
             .emit_rust(name)
-            .expect("the fast plan emits");
+            .expect("the portable plan emits");
         assert_ne!(
-            fast, exact,
-            "{name}: a case with maps reads alike under both postures"
+            portable, exact,
+            "{name}: a case with maps reads alike in both readings"
         );
         assert!(
             !exact.contains("fast("),
             "{name}: the exact text reads a map fast"
         );
         assert_eq!(
-            exact_spelling(&fast),
+            exact_spelling(&portable),
             exact,
-            "{name}: the fast text differs from the exact one beyond its maps"
+            "{name}: the portable text differs from the exact one beyond its maps"
+        );
+    }
+}
+
+#[test]
+fn a_fast_plan_and_a_portable_plan_emit_the_same_text() {
+    // Emitted code offers no work to the backend chain, so a `Fast`
+    // plan has nothing more to write than a `Portable` one: two
+    // readings, not three.
+    for (name, case) in catalog::<f64>() {
+        let emit = |numerics| case.plan(numerics).emit_rust(name).expect("the plan emits");
+        assert_eq!(
+            emit(Numerics::Fast),
+            emit(Numerics::Portable),
+            "{name}: a `Fast` plan writes a third text"
         );
     }
 }

@@ -60,14 +60,15 @@ pub enum Backend {
     /// platform — the portable rung for Linux and everyone else,
     /// and mop-up behind the Apple backends on macOS.
     Simd,
-    /// The crate's own envelope kernels for whole-buffer maps:
+    /// The crate's own portable kernels for whole-buffer maps:
     /// branch-free `exp` and `tanh` the compiler vectorizes, several
     /// times faster than the scalar reference and within two units
     /// in the last place of it. Safe Rust in every build, with no
     /// feature; it ends the map chains, so it serves whatever a
     /// hardware backend declines and everything where none is
-    /// compiled. It is what makes the `Fast` posture differ from the
-    /// reference bits in the default build.
+    /// compiled. It is the one implementer the `Portable` posture
+    /// adds to `Exact`: its bits are not the reference bits, and
+    /// they are the same in every build and on every machine.
     Vector,
     /// The crate's own fused kernels for composed formulas, elected
     /// onto plans at compile time and executing in-process through

@@ -397,8 +397,10 @@ fn a_direct_call_tells_the_hooks_the_posture_of_the_thread() {
     // Outside any scope the thread is at `Exact`.
     let (_, offers) = recorded(operate);
     assert_told(&offers, &formulas, Numerics::Exact);
-    let (_, offers) = recorded(|| Numerics::Fast.scope(operate));
-    assert_told(&offers, &formulas, Numerics::Fast);
+    for numerics in [Numerics::Portable, Numerics::Fast] {
+        let (_, offers) = recorded(|| numerics.scope(operate));
+        assert_told(&offers, &formulas, numerics);
+    }
 }
 
 #[test]
@@ -434,13 +436,23 @@ fn a_plan_tells_the_hooks_its_own_posture_in_both_directions() {
     let (_, offers) = recorded(|| Numerics::Fast.scope(|| run.backward(loss)));
     assert_told(&offers, &PRODUCT_AND_MAP, Numerics::Exact);
 
-    // The thread around the `Fast` plan is at `Exact`, so that `Fast`
+    // The `Portable` plan runs inside a `Fast` scope too, and must not
+    // be widened by it.
+    let portable = entry.lower(Numerics::Portable);
+    let (run, offers) = recorded(|| Numerics::Fast.scope(|| portable.forward(&parameters, [])));
+    assert_told(&offers, &PRODUCT_AND_MAP, Numerics::Portable);
+    let (_, offers) = recorded(|| Numerics::Fast.scope(|| run.backward(loss)));
+    assert_told(&offers, &PRODUCT_AND_MAP, Numerics::Portable);
+
+    // The thread around these plans is at `Exact`, so that the posture
     // can only come from the plan.
-    let fast = entry.lower(Numerics::Fast);
-    let (run, offers) = recorded(|| fast.forward(&parameters, []));
-    assert_told(&offers, &PRODUCT_AND_MAP, Numerics::Fast);
-    let (_, offers) = recorded(|| run.backward(loss));
-    assert_told(&offers, &PRODUCT_AND_MAP, Numerics::Fast);
+    for numerics in [Numerics::Portable, Numerics::Fast] {
+        let plan = entry.lower(numerics);
+        let (run, offers) = recorded(|| plan.forward(&parameters, []));
+        assert_told(&offers, &PRODUCT_AND_MAP, numerics);
+        let (_, offers) = recorded(|| run.backward(loss));
+        assert_told(&offers, &PRODUCT_AND_MAP, numerics);
+    }
 }
 
 #[test]
@@ -466,14 +478,15 @@ fn a_fused_batch_norm_tells_the_hook_the_posture_of_the_plan() {
             .iter()
             .any(|backend| backend.compiled())
     });
-    // Each plan runs inside a scope of the opposite posture, so what
-    // the hook is told can only come from the plan.
-    for (numerics, opposite) in [
+    // Each plan runs inside a scope of another posture, so what the
+    // hook is told can only come from the plan.
+    for (numerics, other) in [
         (Numerics::Exact, Numerics::Fast),
+        (Numerics::Portable, Numerics::Fast),
         (Numerics::Fast, Numerics::Exact),
     ] {
         let plan = network.entry([output]).lower(numerics);
-        let (_, offers) = recorded(|| opposite.scope(|| plan.forward(&parameters, [])));
+        let (_, offers) = recorded(|| other.scope(|| plan.forward(&parameters, [])));
         assert_eq!(plan.describe().contains("fused 1 groups"), fuses);
         let formula = if fuses {
             Formula::BatchNormTraining

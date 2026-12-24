@@ -10,8 +10,9 @@ else.
 
 ## The decision
 
-The interpreter's bits are the truth. Reordering float math
-is a named choice (`Numerics::Fast`), never a silent effect
+The interpreter's bits are the truth. Approximating a
+function (`Numerics::Portable`) and reordering float math
+(`Numerics::Fast`) are named choices, never a silent effect
 of turning a feature on. `Exact` restores the reference
 bits in the same process, in every build, including ones
 that compiled a GPU kernel.
@@ -46,7 +47,7 @@ It is what a spec is for once the plan leaves the crate.
 `Numerics::Exact`. A plan has no default posture: the
 caller names one in `lower`. Tensor arithmetic outside a
 run computes the same reference bits, unless the caller
-puts it in a `Numerics::Fast.scope`. A plan matches the
+puts it in a `Portable` or `Fast` scope. A plan matches the
 interpreter bit for bit wherever only exact kernels serve. When
 `TOPOS_STABLEHLO_VALIDATOR` / `TOPOS_STABLEHLO_EVALUATOR`
 point at a toolchain, emitted modules are parsed and
@@ -64,5 +65,5 @@ This section may rot; the rest must not.
   to disagree without a name.
 
 See [Vision](../vision.md) rule 3, [Acceleration](../acceleration.md)
-for `Exact` / `Fast`, and [Fusion raises](fusion-raises.md) for
+for `Exact` / `Portable` / `Fast`, and [Fusion raises](fusion-raises.md) for
 why the printed module still has industrial ops to run.

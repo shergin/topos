@@ -12,7 +12,7 @@
 /// - node 8, shaped `[4, 16]`
 #[rustfmt::skip]
 #[allow(clippy::all)]
-pub fn mlp_tanh_batch_fast<E: topos::Element + Copy>(
+pub fn mlp_tanh_batch_portable<E: topos::Element + Copy>(
     sources: &topos::Sources<E>,
     input_0: &[E; 32],
 ) -> ([E; 12], [E; 64]) {

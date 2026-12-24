@@ -10,7 +10,7 @@
 /// The values of node 6, shaped `[3, 70]`, in row-major order.
 #[rustfmt::skip]
 #[allow(clippy::all)]
-pub fn wide_fast<E: topos::Element + Copy>(
+pub fn wide_portable<E: topos::Element + Copy>(
     sources: &topos::Sources<E>,
     input_0: &[E; 60],
 ) -> [E; 210] {

@@ -85,9 +85,10 @@ fn fed(formula: Formula) -> bool {
 /// changes what is computed — plan runs reproduce the interpreter's
 /// results exactly, bit for bit, wherever only bit-certified
 /// kernels serve, which is every `Exact` run in every build; under
-/// `Fast`, an admitted kernel may take a map or a fused group
-/// within its envelope — and it only skips what the declared
-/// targets cannot observe and releases what later nodes cannot need.
+/// `Portable` or `Fast`, an admitted kernel may take a map or a
+/// fused group within its envelope — and it only skips what the
+/// declared targets cannot observe and releases what later nodes
+/// cannot need.
 /// The tape stays the specification; the plan is a derived execution
 /// schedule, and [`Plan::describe`] renders its decisions.
 ///
@@ -138,9 +139,10 @@ pub struct Plan<E> {
     /// (runs refuse `backward`), `true` retains what the engine
     /// reverse scan reads.
     backward: bool,
-    /// The numerics posture of this plan's runs: `Fast` engages the
-    /// compiled backend chain, `Exact` computes on the reference
-    /// paths — the interpreter's bits, in every build.
+    /// The numerics posture of this plan's runs: `Exact` computes on
+    /// the reference paths (the interpreter's bits, in every build),
+    /// `Portable` adds the crate's own vector kernels, and `Fast`
+    /// engages the whole compiled backend chain.
     numerics: Numerics,
 }
 
@@ -625,8 +627,8 @@ impl<E: Element> Plan<E> {
     /// and [`Run::backward`] only runs on training plans. Under
     /// [`Numerics::Exact`] the results of a plan run are bit-identical
     /// to the interpreter's: the plan changes what is stored, never
-    /// what is computed. Under `Fast` they stay within the envelope
-    /// of the interpreter's.
+    /// what is computed. Under `Portable` and `Fast` they stay
+    /// within the envelope of the interpreter's.
     ///
     /// # Panics
     /// Panics if `parameters` belongs to a different network or does

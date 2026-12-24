@@ -14,7 +14,7 @@
 //!   Rust function over the crate's own reference kernels, for the
 //!   compiler already building the caller's crate. Conformance there
 //!   is bitwise for an `Exact` plan, and within the envelope of the
-//!   element's `fast` maps for a `Fast` one.
+//!   element's `fast` maps for a `Portable` or a `Fast` one.
 //!
 //! In both the tape stays the observable spec and the interpreter
 //! stays the semantic oracle the emitted text is checked against;

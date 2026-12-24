@@ -1,6 +1,8 @@
 use std::f32::consts::LN_2 as LN_2_F32;
 use std::f64::consts::LN_2 as LN_2_F64;
 
+use crate::{Backend, Elementary, Formula, MapOperation, Numerics, Precision, Tensor};
+
 use super::{exp_f32, exp_f64, tanh_f32, tanh_f64};
 
 /// The largest distance from the reference, in units in the last place
@@ -502,4 +504,178 @@ fn exp_f64_steps_backwards_at_the_first_reduction_switch() {
     assert_eq!(exp_f64(after).to_bits(), 0x3ff6_a09e_667f_4c28);
     assert!(exp_f64(after) < exp_f64(before));
     assert!(libm::exp(after) >= libm::exp(before));
+}
+
+/// The strides of the walks over bit patterns. Both are odd, so a walk
+/// visits every exponent, both signs, and changing low mantissa bits;
+/// each takes about half a million steps.
+const PATTERN_STRIDE_F32: u32 = 8_191;
+const PATTERN_STRIDE_F64: u64 = 0x0000_2000_0000_0b1d;
+
+/// Values that sit on an edge of the number line, both signs of each:
+/// zero, the smallest and largest subnormals, the smallest normal, the
+/// largest finite value, and infinity.
+fn edges_f32() -> impl Iterator<Item = f32> {
+    [
+        0x0000_0000_u32,
+        0x0000_0001,
+        0x007f_ffff,
+        0x0080_0000,
+        0x7f7f_ffff,
+        0x7f80_0000,
+    ]
+    .into_iter()
+    .flat_map(|bits| [f32::from_bits(bits), f32::from_bits(bits | 1 << 31)])
+}
+
+/// The `f64` twin of [`edges_f32`].
+fn edges_f64() -> impl Iterator<Item = f64> {
+    [
+        0x0000_0000_0000_0000_u64,
+        0x0000_0000_0000_0001,
+        0x000f_ffff_ffff_ffff,
+        0x0010_0000_0000_0000,
+        0x7fef_ffff_ffff_ffff,
+        0x7ff0_0000_0000_0000,
+    ]
+    .into_iter()
+    .flat_map(|bits| [f64::from_bits(bits), f64::from_bits(bits | 1 << 63)])
+}
+
+/// Returns the inputs around every boundary of both `f32` kernels: the
+/// useful range densely, a window of adjacent floats at each threshold,
+/// and the edges of the number line. None is not-a-number.
+fn structural_f32() -> Vec<f32> {
+    let mut samples = samples_f32(-104.0, 89.0, &exp_f32_boundaries());
+    samples.extend(samples_f32(-10.0, 10.0, &tanh_f32_boundaries()));
+    samples.extend(edges_f32());
+    samples
+}
+
+/// The `f64` twin of [`structural_f32`].
+fn structural_f64() -> Vec<f64> {
+    let mut samples = samples_f64(-745.2, 709.8, &exp_f64_boundaries());
+    samples.extend(samples_f64(-20.0, 20.0, &tanh_f64_boundaries()));
+    samples.extend(edges_f64());
+    samples
+}
+
+/// Returns the 64-bit FNV-1a hash of `patterns`, each taken as its
+/// eight little-endian bytes.
+fn digest(patterns: impl Iterator<Item = u64>) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for pattern in patterns {
+        for byte in pattern.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    hash
+}
+
+/// Returns the digest of `operation`'s `f32` reading over the
+/// structural inputs and the strided walk over all `2^32` bit patterns.
+///
+/// Every not-a-number answer enters as one pattern, because IEEE 754
+/// leaves the sign and payload of a computed not-a-number to the
+/// target.
+fn digest_f32(operation: MapOperation) -> u64 {
+    let walk = (0..=u32::MAX)
+        .step_by(PATTERN_STRIDE_F32 as usize)
+        .map(f32::from_bits);
+    digest(structural_f32().into_iter().chain(walk).map(|input| {
+        let answer = input.fast(operation);
+        let canonical = if answer.is_nan() { f32::NAN } else { answer };
+        u64::from(canonical.to_bits())
+    }))
+}
+
+/// The `f64` twin of [`digest_f32`], whose walk covers all `2^64` bit
+/// patterns.
+fn digest_f64(operation: MapOperation) -> u64 {
+    let walk =
+        (0..=u64::MAX / PATTERN_STRIDE_F64).map(|step| f64::from_bits(step * PATTERN_STRIDE_F64));
+    digest(structural_f64().into_iter().chain(walk).map(|input| {
+        let answer = input.fast(operation);
+        let canonical = if answer.is_nan() { f64::NAN } else { answer };
+        canonical.to_bits()
+    }))
+}
+
+/// It pins the bits of the portable kernels.
+///
+/// The `Portable` posture promises the same bits in every build and on
+/// every machine, and this digest is the check: a target or a compiler
+/// that rounds differently, or fuses a multiply with an add, fails
+/// here. A deliberate change to a kernel fails here too; it moves the
+/// bits of every `Portable` plan, so it re-records these constants and
+/// names the kernel in the changelog.
+///
+/// The constants cover the helpers that choose the inputs as well, so
+/// changing a boundary list or a window radius also moves them.
+#[test]
+fn the_portable_kernels_answer_the_pinned_bits() {
+    let digests = [
+        digest_f32(MapOperation::Exp),
+        digest_f32(MapOperation::Tanh),
+        digest_f64(MapOperation::Exp),
+        digest_f64(MapOperation::Tanh),
+    ];
+    const PINNED: [u64; 4] = [
+        0xee6d_b731_295d_5fbf,
+        0x113d_f0d1_82ff_9b8e,
+        0x186a_2552_6db6_3fd7,
+        0xff32_52e0_fea7_3aa0,
+    ];
+    assert_eq!(
+        digests, PINNED,
+        "the kernels answer {digests:#018x?} for f32 exp, f32 tanh, f64 exp, f64 tanh"
+    );
+}
+
+#[test]
+fn a_portable_buffer_map_answers_the_per_element_bits() {
+    let inputs = structural_f32();
+    let operand = Tensor::new([inputs.len()], inputs.clone());
+    for operation in [MapOperation::Exp, MapOperation::Tanh] {
+        let (mapped, services) = Backend::tallied(|| {
+            Numerics::Portable.scope(|| match operation {
+                MapOperation::Exp => operand.exp(),
+                _ => operand.tanh(),
+            })
+        });
+        assert!(services.iter().any(|service| {
+            (service.formula, service.precision, service.backend)
+                == (Formula::Map, Precision::F32, Some(Backend::Vector))
+        }));
+        for (output, input) in mapped.iter().zip(&inputs) {
+            assert_eq!(
+                output.to_bits(),
+                input.fast(operation).to_bits(),
+                "f32 {operation:?}({input:e})"
+            );
+        }
+    }
+
+    let inputs = structural_f64();
+    let operand = Tensor::new([inputs.len()], inputs.clone());
+    for operation in [MapOperation::Exp, MapOperation::Tanh] {
+        let (mapped, services) = Backend::tallied(|| {
+            Numerics::Portable.scope(|| match operation {
+                MapOperation::Exp => operand.exp(),
+                _ => operand.tanh(),
+            })
+        });
+        assert!(services.iter().any(|service| {
+            (service.formula, service.precision, service.backend)
+                == (Formula::Map, Precision::F64, Some(Backend::Vector))
+        }));
+        for (output, input) in mapped.iter().zip(&inputs) {
+            assert_eq!(
+                output.to_bits(),
+                input.fast(operation).to_bits(),
+                "f64 {operation:?}({input:e})"
+            );
+        }
+    }
 }

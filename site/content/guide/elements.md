@@ -38,7 +38,7 @@ Two examples plug the seam from outside the crate:
 
 ## Grading a number
 
-A direct tensor call outside a run computes the reference bits on the built-in paths, unless it is inside a `Numerics::Fast.scope`, and the [`reference`](https://docs.rs/topos/latest/topos/reference/index.html) module publishes the bitwise kernels — `reference::multiply` and its siblings — an out-of-tree element grades its hooks against. An element that offers no hooks runs on the interpreter; that is the default, not a failure.
+A direct tensor call outside a run computes the reference bits on the built-in paths, unless it is inside a `Numerics::Portable.scope` or a `Numerics::Fast.scope`, and the [`reference`](https://docs.rs/topos/latest/topos/reference/index.html) module publishes the bitwise kernels — `reference::multiply` and its siblings — an out-of-tree element grades its hooks against. An element that offers no hooks runs on the interpreter; that is the default, not a failure.
 
 `Emittable` and `Sample` are further contracts on the same number: how it prints into StableHLO, and how the seeded initializers draw it. Duals deliberately implement neither — a dual GEMM kernel is a research question of its own — and everything else still works.
 

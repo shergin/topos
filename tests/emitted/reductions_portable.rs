@@ -22,7 +22,7 @@
 /// - node 12, shaped `[4, 2, 3]`
 #[rustfmt::skip]
 #[allow(clippy::all)]
-pub fn reductions_fast<E: topos::Element + Copy>(
+pub fn reductions_portable<E: topos::Element + Copy>(
     sources: &topos::Sources<E>,
     input_0: &[E; 24],
 ) -> ([E; 12], [E; 8], [E; 6], [E; 1], [E; 1], [E; 1], [E; 6], [E; 8], [E; 6], [E; 12], [E; 1], [E; 24]) {

@@ -181,12 +181,16 @@ nearest-even. Accumulations stay in `f32` until the final total.
 the crate's fused kernels, and StableHLO emission. Opt-in cargo
 features; declines fall to the interpreter.
 
-**Numerics.** `Fast` may reorder float math, and in every build
-computes `exp` and `tanh` with vector kernels within 2 ulp of the
-reference. `Exact` is interpreter bits, in every build. A labeled
-choice, not a feature flag: the caller states it in `lower` or
-`compile`, and a plan has no default. Direct tensor calls outside
-a run compute the reference bits unless they are inside
+**Numerics.** The posture of a run: what its bits may depend on.
+`Exact` is interpreter bits, in every build. `Portable` computes
+`exp` and `tanh` with the crate's vector kernels, within 2 ulp of
+the reference, and its bits are the same in every build and on
+every machine. `Fast` also lets hardware backends serve, which may
+reorder float math, so its bits depend on the features and the
+machine. A labeled choice, not a feature flag: the caller states
+it in `lower` or `compile`, and a plan has no default. Direct
+tensor calls outside a run compute the reference bits unless they
+are inside a `Numerics::Portable.scope` or a
 `Numerics::Fast.scope`.
 
 See [Acceleration](acceleration.md).

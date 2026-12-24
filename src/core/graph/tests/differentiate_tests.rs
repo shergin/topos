@@ -575,9 +575,10 @@ fn a_recorded_training_loop_matches_the_engine_bitwise() {
     // `recorded_gradients` — every generation's parameters must agree
     // bit for bit, because both loops fold the same arithmetic. The
     // claim holds per posture: both routes run under the same one,
-    // and each posture is checked, since `Fast` takes the vector
-    // kernels for the `tanh` and the softmax's `exp` on both routes.
-    for numerics in [Numerics::Exact, Numerics::Fast] {
+    // and each posture is checked, since `Portable` and `Fast` take
+    // the vector kernels for the `tanh` and the softmax's `exp` on both
+    // routes.
+    for numerics in [Numerics::Exact, Numerics::Portable, Numerics::Fast] {
         train_both_routes(numerics);
     }
 }

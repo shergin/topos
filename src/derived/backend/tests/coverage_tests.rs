@@ -53,19 +53,21 @@ fn the_matrix_pins_every_hardware_row() {
 
 #[test]
 fn the_vector_row_is_the_map_cell_alone() {
-    // The crate's own kernels approximate, so the map cell is the
-    // envelope at both precisions; every other cell is absent.
+    // The crate's own kernels approximate and answer the same bits
+    // everywhere, so the map cell is portable at both precisions;
+    // every other cell is absent.
     for formula in Formula::ALL {
         let cell = Backend::Vector.coverage(*formula);
         if *formula == Formula::Map {
             assert_eq!(
                 cell,
                 Coverage::Serves {
-                    fidelity: Fidelity::Envelope,
+                    fidelity: Fidelity::Portable,
                     precisions: Precision::ALL,
                 }
             );
             assert!(cell.meets(Numerics::Fast));
+            assert!(cell.meets(Numerics::Portable));
             assert!(!cell.meets(Numerics::Exact));
         } else {
             assert_eq!(cell, Coverage::Absent, "{formula:?}");
@@ -121,18 +123,37 @@ fn the_stablehlo_column_is_total() {
 }
 
 #[test]
-fn the_fidelity_rule_is_one_comparison() {
-    assert!(Fidelity::BitIdentical.meets(Numerics::Exact));
-    assert!(Fidelity::BitIdentical.meets(Numerics::Fast));
-    // A composed implementation honors `Exact` by composing on the
-    // reference paths.
-    assert!(Fidelity::Composed.meets(Numerics::Exact));
-    assert!(Fidelity::Composed.meets(Numerics::Fast));
-    assert!(Fidelity::Envelope.meets(Numerics::Fast));
-    assert!(!Fidelity::Envelope.meets(Numerics::Exact));
+fn the_fidelity_rule_is_one_table() {
+    // The columns are the postures, narrowest first. A composed
+    // implementation honors `Exact` by composing on the reference
+    // paths.
+    let postures = [Numerics::Exact, Numerics::Portable, Numerics::Fast];
+    let table = [
+        (Fidelity::BitIdentical, [true, true, true]),
+        (Fidelity::Composed, [true, true, true]),
+        (Fidelity::Portable, [false, true, true]),
+        (Fidelity::Envelope, [false, false, true]),
+    ];
+    for (fidelity, row) in table {
+        assert_eq!(
+            postures.map(|numerics| fidelity.meets(numerics)),
+            row,
+            "{fidelity:?}"
+        );
+        let cell = Coverage::Serves {
+            fidelity,
+            precisions: Precision::ALL,
+        };
+        assert_eq!(
+            postures.map(|numerics| cell.meets(numerics)),
+            row,
+            "a cell at {fidelity:?}"
+        );
+    }
     // A formula with no kernel meets no posture.
-    assert!(!Coverage::Absent.meets(Numerics::Exact));
-    assert!(!Coverage::Absent.meets(Numerics::Fast));
+    for numerics in postures {
+        assert!(!Coverage::Absent.meets(numerics), "{numerics:?}");
+    }
 }
 
 #[test]

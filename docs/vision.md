@@ -17,7 +17,7 @@ That means three commitments:
   stage is visible and printable, none of it magic.
 - **Every result provable.** The plain interpreter is the
   executable spec; anything faster must match it, bit for bit
-  under `Exact` and within a stated envelope under `Fast`. A claim
+  under `Exact` and within a stated envelope otherwise. A claim
   is one assert away from proof.
 - **Built for learning and research.** New ideas plug in at
   named seams, with the oracle as ground truth. The core stays

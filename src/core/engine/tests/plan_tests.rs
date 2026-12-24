@@ -542,9 +542,9 @@ fn shared_windows_bar_fusion() {
 #[test]
 fn the_numerics_posture_is_a_value_on_the_plan() {
     // A 32 x 32 x 32 product (32768 flops) sits above every backend
-    // threshold, so a backend build exercises the Exact branch for
-    // real; the default build's chain is empty and both postures
-    // agree trivially. The reference below is the naive in-order
+    // threshold, so a backend build exercises the `Exact` and
+    // `Portable` branches for real; the default build's chain is empty
+    // and the postures agree trivially. The reference below is the naive in-order
     // definition the built-in path is bit-identical to.
     let a_data: Vec<f32> = (0..1024).map(|v| (v % 37) as f32 * 0.21 - 3.7).collect();
     let b_data: Vec<f32> = (0..1024).map(|v| (v % 29) as f32 * 0.17 - 2.3).collect();
@@ -577,6 +577,18 @@ fn the_numerics_posture_is_a_value_on_the_plan() {
                 "exact runs must reproduce the reference product bitwise"
             );
         }
+    }
+
+    // No hardware serves a `Portable` run and a product takes no map,
+    // so its bits are the reference bits as well.
+    let portable = network.compile(Entry::roots([product]), Numerics::Portable);
+    assert_eq!(portable.numerics(), Numerics::Portable);
+    let portable_values = portable
+        .forward(&network.parameters(), [])
+        .of(product)
+        .to_vec();
+    for (portable_value, exact_value) in portable_values.iter().zip(&exact_values) {
+        assert_eq!(portable_value.to_bits(), exact_value.to_bits());
     }
 
     // The Fast run stays within a reassociation envelope of Exact —
@@ -763,8 +775,8 @@ fn fused_max_pool_matches_the_interpreter_bitwise() {
         let parameters = network.parameters();
         let interpreted = network.forward(&parameters, []);
         // The direct walk reduces in the recorded lane order, so the
-        // fused plan is bit-identical under either posture.
-        for numerics in [Numerics::Fast, Numerics::Exact] {
+        // fused plan is bit-identical under every posture.
+        for numerics in [Numerics::Fast, Numerics::Portable, Numerics::Exact] {
             let plan = network.compile(Entry::roots([output]), numerics);
             assert!(plan.describe().contains("fused 1 groups"));
             let planned = plan.forward(&parameters, std::iter::empty());

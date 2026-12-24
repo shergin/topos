@@ -30,7 +30,7 @@ use crate::{Element, Numerics, Plan, Run, Tensor};
 /// [`lower`](crate::BoundEntry::lower) and
 /// [`Network::compile`](crate::Network::compile), stated where a
 /// plan is made, and the interpreter takes none. So one entry lowers
-/// under either posture, and a stored entry carries no execution
+/// under any posture, and a stored entry carries no execution
 /// choice.
 ///
 /// The three fields are the declaration itself, public to read: a
@@ -170,13 +170,15 @@ impl<'network, E: Element> BoundEntry<'network, E> {
     /// interpreter's bits, so it is stated here, where the plan is
     /// made, and it has no default. [`Numerics::Exact`] holds every
     /// run to the reference bits: the backend chain declines every
-    /// task. [`Numerics::Fast`] engages the compiled backend chain:
-    /// hardware kernels above their cost thresholds, and in every
-    /// build the crate's own vector kernels for `exp` and `tanh`
-    /// maps. Reordering float math is always this labeled choice,
-    /// never a silent effect of a feature flag. One entry lowers
-    /// both ways, which makes the two results comparable in one
-    /// process.
+    /// task. [`Numerics::Portable`] also lets the crate's own vector
+    /// kernels serve `exp` and `tanh` maps: faster, within the
+    /// envelope, and the same bits in every build and on every
+    /// machine. [`Numerics::Fast`] engages the whole compiled backend
+    /// chain, hardware kernels above their cost thresholds included,
+    /// so its bits depend on the features and the machine. Departing
+    /// from the reference is always this labeled choice, never a
+    /// silent effect of a feature flag. One entry lowers every way,
+    /// which makes the results comparable in one process.
     ///
     /// # Parameters
     /// - `numerics`: The posture every run of the plan executes

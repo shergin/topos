@@ -264,10 +264,15 @@ fn postures_do_not_enter_the_fingerprint() {
         .lower(Numerics::Fast)
         .fingerprint();
     let exact = network.entry([loss]).lower(Numerics::Exact).fingerprint();
+    let portable = network
+        .entry([loss])
+        .lower(Numerics::Portable)
+        .fingerprint();
     let fast = network.entry([loss]).lower(Numerics::Fast).fingerprint();
 
     assert_eq!(backward, reference);
     assert_eq!(exact, reference);
+    assert_eq!(portable, reference);
     assert_eq!(fast, reference);
 }
 

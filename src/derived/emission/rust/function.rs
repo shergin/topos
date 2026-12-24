@@ -306,8 +306,8 @@ impl Emitter {
         let first = operand.element(Walk::Seed(axis));
         let element = operand.element(Walk::Nested);
         // The formula's own two maps follow the plan's posture like
-        // any recorded map: a `Fast` run of the interpreter offers
-        // them to the chain as well.
+        // any recorded map: a `Portable` or `Fast` run of the plan
+        // offers them to the chain as well.
         let exp = self.reading.call(MapOperation::Exp);
         let ln = self.reading.call(MapOperation::Ln);
         if extent == 1 {
@@ -741,17 +741,23 @@ impl<E: Element> Plan<E> {
     ///
     /// Nothing reorders a sum, so what the function computes follows
     /// from the plan's numerics posture alone, and only its maps can
-    /// tell the two apart. From an [`Exact`](crate::Numerics::Exact)
-    /// plan every map is the element's exact method and the function
-    /// computes the bits of
+    /// tell the readings apart. From an
+    /// [`Exact`](crate::Numerics::Exact) plan every map is the
+    /// element's exact method and the function computes the bits of
     /// [`Network::forward`](crate::Network::forward). From a
-    /// [`Fast`](crate::Numerics::Fast) plan every map is the
-    /// element's [`fast`](crate::Elementary::fast) reading:
-    /// `exp` and `tanh` vectorize inside the function's own loops,
-    /// within two units in the last place of the exact result, and
-    /// a function with no `exp` or `tanh` still computes the
-    /// interpreter's bits. Emitted code offers no work to the
-    /// backend chain under either posture.
+    /// [`Portable`](crate::Numerics::Portable) plan every map is the
+    /// element's [`fast`](crate::Elementary::fast) reading: `exp`
+    /// and `tanh` vectorize inside the function's own loops, within
+    /// two units in the last place of the exact result, and the
+    /// function computes the bits of that plan's own runs, in every
+    /// build. A function with no `exp` or `tanh` still computes the
+    /// interpreter's bits.
+    ///
+    /// Emitted code offers no work to the backend chain under any
+    /// posture, so there are two readings and not three: a
+    /// [`Fast`](crate::Numerics::Fast) plan writes the same function
+    /// as a `Portable` one. An emitted function never depends on the
+    /// compiled features or the machine.
     ///
     /// The function states the plan's [`Fingerprint`](crate::Fingerprint)
     /// and reads its sources through [`Sources::of`](crate::Sources::of),
@@ -807,9 +813,12 @@ impl<E: Element> Plan<E> {
             values: vec![None; self.len()],
             selections: vec![None; self.len()],
             reads_indices: false,
+            // Emitted code offers no work to the backend chain, so a
+            // `Fast` plan has nothing beyond the portable reading to
+            // write.
             reading: match self.numerics() {
                 Numerics::Exact => Reading::Exact,
-                Numerics::Fast => Reading::Fast,
+                Numerics::Portable | Numerics::Fast => Reading::Fast,
             },
             deferrable,
             arguments: Vec::new(),

@@ -1,4 +1,4 @@
-//! The vector implementer: the crate's own envelope kernels for
+//! The vector implementer: the crate's own portable kernels for
 //! whole-buffer maps, compiled in every build.
 
 use super::backend::BackendUnavailable;
@@ -21,10 +21,12 @@ impl Manifest for Vector {
         match formula {
             // Branch-free kernels the compiler vectorizes, generic
             // over the payload through the element's own `fast`
-            // reading; they approximate, so the fidelity is the
-            // envelope.
+            // reading. They approximate, so they are not the
+            // reference bits, and they are plain arithmetic with no
+            // threshold and no device, so their bits are the same in
+            // every build: the portable fidelity.
             Formula::Map => Coverage::Serves {
-                fidelity: Fidelity::Envelope,
+                fidelity: Fidelity::Portable,
                 precisions: Precision::ALL,
             },
             // The reference product is already the in-process

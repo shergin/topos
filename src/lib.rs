@@ -124,9 +124,10 @@
 //! calls the interpreter's own kernels in the recorded order, and a
 //! call of a small model allocates nothing. From an
 //! [`Exact`](Numerics::Exact) plan it computes the bits of
-//! [`Network::forward`]; from a [`Fast`](Numerics::Fast) plan its
-//! `exp` and `tanh` are the vectorized kernels a `Fast` run uses,
-//! within two units in the last place.
+//! [`Network::forward`]; from a [`Portable`](Numerics::Portable)
+//! plan its `exp` and `tanh` are the vectorized kernels a `Portable`
+//! run uses, within two units in the last place and the same in
+//! every build.
 //!
 //! ```
 //! use topos::{Numerics, Tape, Tensor};
@@ -136,8 +137,8 @@
 //! let weights = tape.parameter(Tensor::new([2, 1], [0.5, -0.25]));
 //! let signal = features.matmul(weights).tanh().symbol();
 //! let network = tape.into_network();
-//! // `Exact` asks for the interpreter's bits; `Fast` asks for the
-//! // faster `tanh`.
+//! // `Exact` asks for the interpreter's bits; `Portable` asks for
+//! // the faster `tanh`.
 //! let plan = network.entry([signal]).lower(Numerics::Exact);
 //!
 //! // Written once, by a generator; the text goes into a file the

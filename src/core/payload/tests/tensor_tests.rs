@@ -746,9 +746,9 @@ fn map_of_a_broadcast_view_keeps_the_view() {
     assert!(negated.as_slice().is_none());
     assert_eq!(negated.to_vec(), [-1.0, -2.0, -3.0].repeat(4));
 
-    // Under `Fast` a kernel serves the window; under `Exact` the
-    // scalar walk does. Both keep the view.
-    for numerics in [Numerics::Exact, Numerics::Fast] {
+    // Under `Portable` and `Fast` a kernel serves the window; under
+    // `Exact` the scalar walk does. All three keep the view.
+    for numerics in [Numerics::Exact, Numerics::Portable, Numerics::Fast] {
         numerics.scope(|| {
             let exponentials = spread.exp();
             assert!(exponentials.as_slice().is_none());
@@ -1551,29 +1551,129 @@ fn every_storage_maps_to_the_same_bits_under_each_posture() {
     let constant_f32 = f32::from_bits(DIFFERING_F32[2]);
     let constant_f64 = f64::from_bits(DIFFERING_F64[2]);
     for operation in [MapOperation::Exp, MapOperation::Tanh] {
-        Numerics::Fast.scope(|| {
-            assert_every_storage_reads(
-                &operand_f32(),
-                constant_f32,
-                operation,
-                bits_f32,
-                |element, operation| element.fast(operation),
-            );
-            assert_every_storage_reads(
-                &operand_f64(),
-                constant_f64,
-                operation,
-                bits_f64,
-                |element, operation| element.fast(operation),
-            );
-        });
+        for numerics in [Numerics::Portable, Numerics::Fast] {
+            numerics.scope(|| {
+                assert_every_storage_reads(
+                    &operand_f32(),
+                    constant_f32,
+                    operation,
+                    bits_f32,
+                    |element, operation| element.fast(operation),
+                );
+                assert_every_storage_reads(
+                    &operand_f64(),
+                    constant_f64,
+                    operation,
+                    bits_f64,
+                    |element, operation| element.fast(operation),
+                );
+            });
+        }
         assert_every_storage_reads(&operand_f32(), constant_f32, operation, bits_f32, exact);
         assert_every_storage_reads(&operand_f64(), constant_f64, operation, bits_f64, exact);
     }
 }
 
+/// The columns of a wide storage operand: past the `accelerate` map
+/// threshold of `1 << 7` elements even for one broadcast row, so a
+/// posture that admitted hardware would let it take the dense buffer
+/// and not the views.
+const WIDE_COLUMNS: usize = 1 << 9;
+
+/// Asserts, under whatever posture is installed, that a wide dense
+/// buffer, a broadcast of one row, a strided view, and a constant all
+/// map `operation` to the element's `fast` reading, which must differ
+/// from the exact one somewhere.
+fn assert_wide_storages_read_fast<E: Element + Copy>(
+    operation: MapOperation,
+    make: impl Fn(f64) -> E,
+    constant: E,
+    bits: impl Fn(E) -> u64 + Copy,
+) {
+    let rows = 4;
+    let elements: Vec<E> = (0..rows * WIDE_COLUMNS)
+        .map(|index| make((index * 7919 % 2003) as f64 / 500.0 - 2.0))
+        .collect();
+    let dense = Tensor::new([rows, WIDE_COLUMNS], elements.clone());
+    let row = Tensor::new([WIDE_COLUMNS], elements[..WIDE_COLUMNS].to_vec());
+    // Every element appears twice in a row, and the view reads each
+    // pair once, so its stride is two.
+    let doubled: Vec<E> = elements
+        .iter()
+        .flat_map(|&element| [element, element])
+        .collect();
+    let strided = Tensor::new([rows * WIDE_COLUMNS, 2], doubled).narrow(1, 0, 1);
+    assert!(strided.as_slice().is_none());
+    let storages = [
+        ("dense", dense.clone(), dense.clone()),
+        (
+            "strided",
+            strided,
+            dense.reshape(Shape::new([rows * WIDE_COLUMNS, 1])),
+        ),
+        (
+            "broadcast",
+            row.broadcast_along(0, rows),
+            Tensor::new([rows, WIDE_COLUMNS], row.to_vec().repeat(rows)),
+        ),
+        (
+            "constant",
+            Tensor::filled([rows, WIDE_COLUMNS], constant),
+            Tensor::new([rows, WIDE_COLUMNS], vec![constant; rows * WIDE_COLUMNS]),
+        ),
+    ];
+    for (storage, view, buffer) in storages {
+        let mapped = bit_patterns(&apply(&view, operation), bits);
+        assert_eq!(
+            mapped,
+            bit_patterns(&apply(&buffer, operation), bits),
+            "{operation:?} of the {storage} storage against its dense buffer"
+        );
+        let fast: Vec<u64> = view
+            .iter()
+            .map(|element| bits(element.fast(operation)))
+            .collect();
+        let reference: Vec<u64> = view
+            .iter()
+            .map(|element| bits(exact(element, operation)))
+            .collect();
+        assert_eq!(
+            mapped, fast,
+            "{operation:?} of the {storage} storage against the element"
+        );
+        assert_ne!(
+            mapped, reference,
+            "{operation:?} of the {storage} storage answers the reference"
+        );
+    }
+}
+
 #[test]
-fn operations_without_a_kernel_are_the_same_under_both_postures() {
+fn a_portable_map_answers_the_same_bits_from_every_storage_at_any_size() {
+    let constants = [
+        (MapOperation::Exp, DIFFERING_F32[1], DIFFERING_F64[1]),
+        (MapOperation::Tanh, DIFFERING_F32[2], DIFFERING_F64[2]),
+    ];
+    for (operation, constant_f32, constant_f64) in constants {
+        Numerics::Portable.scope(|| {
+            assert_wide_storages_read_fast(
+                operation,
+                |value| value as f32,
+                f32::from_bits(constant_f32),
+                bits_f32,
+            );
+            assert_wide_storages_read_fast(
+                operation,
+                |value| value,
+                f64::from_bits(constant_f64),
+                bits_f64,
+            );
+        });
+    }
+}
+
+#[test]
+fn operations_without_a_kernel_are_the_same_under_every_posture() {
     let operations = [
         MapOperation::Ln,
         MapOperation::Sqrt,
@@ -1594,7 +1694,7 @@ fn operations_without_a_kernel_are_the_same_under_both_postures() {
                 "f32 {operation:?} of the {storage} storage"
             );
         }
-        for numerics in [Numerics::Exact, Numerics::Fast] {
+        for numerics in [Numerics::Exact, Numerics::Portable, Numerics::Fast] {
             numerics.scope(|| {
                 assert_every_storage_reads(&operand_f32(), 0.75, operation, bits_f32, exact);
             });
@@ -1608,7 +1708,7 @@ fn operations_without_a_kernel_are_the_same_under_both_postures() {
                 "f64 {operation:?} of the {storage} storage"
             );
         }
-        for numerics in [Numerics::Exact, Numerics::Fast] {
+        for numerics in [Numerics::Exact, Numerics::Portable, Numerics::Fast] {
             numerics.scope(|| {
                 assert_every_storage_reads(&operand_f64(), 0.75, operation, bits_f64, exact);
             });

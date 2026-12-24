@@ -15,7 +15,7 @@
 /// - node 28, shaped `[3, 4]`
 #[rustfmt::skip]
 #[allow(clippy::all)]
-pub fn elementwise_fast<E: topos::Element + Copy>(
+pub fn elementwise_portable<E: topos::Element + Copy>(
     sources: &topos::Sources<E>,
     input_0: &[E; 12],
     input_1: &[E; 12],

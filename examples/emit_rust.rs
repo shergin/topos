@@ -255,8 +255,8 @@ fn main() -> ExitCode {
         println!("request {index}: score {score:>12.8}, identical bits to `Network::forward`");
     }
     println!("\nThe plan was lowered with `Numerics::Exact`, so the function written from it");
-    println!("computes the interpreter's bits. A `Numerics::Fast` plan would approximate only");
-    println!("`exp` and `tanh`, and this network has neither.");
+    println!("computes the interpreter's bits. A `Numerics::Portable` plan would approximate");
+    println!("only `exp` and `tanh`, and this network has neither.");
 
     banner("6. time a call");
     let features = request(0);

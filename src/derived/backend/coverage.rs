@@ -14,19 +14,30 @@ use super::numerics::Numerics;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fidelity {
     /// Certified to answer the reference implementation's exact
-    /// bits in every build, under either posture, proven by
+    /// bits in every build, under every posture, proven by
     /// differential test.
     BitIdentical,
     /// Certified to answer the bits the formula's composed form
     /// answers under the run's posture: every interior shortcut
     /// consults the same chain the composition would, so `Exact` is
-    /// honored by composing on the reference paths, and under `Fast`
-    /// the implementation is exactly as faithful as the composition.
+    /// honored by composing on the reference paths, and under a
+    /// wider posture the implementation is exactly as faithful as the
+    /// composition.
     /// The cell inherits the chain's fidelity rather than certifying
     /// an absolute one.
     Composed,
+    /// Certified to answer the same bits in every build and on every
+    /// machine, within the documented error envelope of the
+    /// reference. The kernel is a function of its arguments alone,
+    /// built from arithmetic every target rounds the same way: it
+    /// may approximate a function, and it may not depend on a
+    /// feature, a device, or a size threshold. A not-a-number is
+    /// the one exception: it stays one, and its sign and payload are
+    /// the target's.
+    Portable,
     /// Certified to answer within the documented error envelope;
-    /// the kernel may reorder floating-point math.
+    /// the kernel may reorder floating-point math, and its bits may
+    /// depend on the machine.
     Envelope,
 }
 
@@ -34,13 +45,16 @@ impl Fidelity {
     /// Whether a kernel certified at `self` may serve a run under
     /// `numerics`: bit identity and composition serve under every
     /// posture — a composed implementation honors `Exact` because its
-    /// interior chain declines along with everything else — while an
+    /// interior chain declines along with everything else — a
+    /// portable kernel serves under `Portable` and `Fast`, and an
     /// envelope serves only under `Fast`.
     pub fn meets(self, numerics: Numerics) -> bool {
         match (self, numerics) {
             (Fidelity::BitIdentical | Fidelity::Composed, _) => true,
+            (Fidelity::Portable, Numerics::Portable | Numerics::Fast) => true,
+            (Fidelity::Portable, Numerics::Exact) => false,
             (Fidelity::Envelope, Numerics::Fast) => true,
-            (Fidelity::Envelope, Numerics::Exact) => false,
+            (Fidelity::Envelope, Numerics::Exact | Numerics::Portable) => false,
         }
     }
 }

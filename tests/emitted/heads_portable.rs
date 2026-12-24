@@ -20,7 +20,7 @@
 /// - node 49, shaped `[4, 5]`
 #[rustfmt::skip]
 #[allow(clippy::all)]
-pub fn heads_fast<E: topos::Element + Copy>(
+pub fn heads_portable<E: topos::Element + Copy>(
     sources: &topos::Sources<E>,
     input_0: &[E; 12],
 ) -> ([E; 15], [E; 15], [E; 24], [E; 3], [E; 5], [E; 15], [E; 3], [E; 15], [E; 1], [E; 20]) {

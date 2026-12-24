@@ -12,7 +12,7 @@ function you can build into your own program.
   a numbered list you can follow line by line.
 - **Check it.** A plain, slow interpreter defines the right answer. Ask
   for `Exact` and every faster path must return the same bits.
-  `Fast` says how far they may drift.
+  `Portable` and `Fast` say how far they may drift.
 - **Ship it.** `plan.emit_rust("score")` writes a small model as one
   function over fixed-size arrays: 205 ns a call and no allocations
   for a 32-64-32-1 network on an M1 Pro.
@@ -71,15 +71,18 @@ same in your browser, for a graph you type.
 
 The interpreter is the referee. `Network::forward` walks the list one
 operation at a time, is always exact, and gives the same bits in every
-build. Speed comes from plans, and a plan runs under one of two rules.
-There is no default: you name the rule when you make the plan.
+build. Speed comes from plans, and a plan runs under one of three
+rules. There is no default: you name the rule when you make the plan.
 
-- `Fast` may differ from the interpreter. In the default build that
-  happens only where a model takes an `exp` or a `tanh` (a softmax
-  contains one), by at most 2 ulp per operation. A ulp is the gap
-  between neighboring floats. A hardware backend also adds its sums
-  in its own order.
 - `Exact` gives the interpreter's bits back, in every build.
+- `Portable` may differ from the interpreter, but only where a model
+  takes an `exp` or a `tanh` (a softmax contains one), by at most
+  2 ulp per operation. A ulp is the gap between neighboring floats.
+  Its answers are the same in every build and on every machine.
+- `Fast` also lets a hardware backend serve, which adds its sums in
+  its own order, so the last bits may depend on your build and your
+  machine. With no backend turned on, it computes what `Portable`
+  computes.
 
 ```rust
 use topos::{Detach, Numerics, Tape};

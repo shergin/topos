@@ -27,9 +27,10 @@ The format is based on [Keep a Changelog], and this project adheres to
   constant's indices were checked when it was built and are not
   checked again. No sum is reordered, so what the function computes
   depends on the plan's posture: from an `Exact` plan it computes the
-  bits of `Network::forward`; from a `Fast` plan, every
-  `exp` and `tanh` uses the fast kernels below, and the function
-  equals a `Fast` plan run in the default build bit for bit. A call
+  bits of `Network::forward`; from a `Portable` plan, every `exp` and
+  `tanh` uses the fast kernels below, and the function equals a run
+  of that plan bit for bit, in every build. There are two readings
+  and not three: a `Fast` plan writes the `Portable` function. A call
   keeps every value on the stack.
   Every operation lowers, so a whole training step's loss and
   gradients emit for dense, convolutional, attention, and embedding
@@ -41,7 +42,8 @@ The format is based on [Keep a Changelog], and this project adheres to
   emitted files under `tests/emitted/` are checked in, pinned as text
   by one test target, and compiled by another, in `f32` and `f64`:
   those written from `Exact` plans are compared bitwise with the
-  interpreter, and their `_fast` twins bitwise with a `Fast` plan run.
+  interpreter, and their `_portable` twins bitwise with a run of the
+  `Portable` plan.
 - `Plan::sources(&parameters)` packs every parameter and leaf an
   emitted function reads into one contiguous `Sources` block, in
   schedule order. A selection recorded as a constant (positions, for
@@ -72,12 +74,19 @@ The format is based on [Keep a Changelog], and this project adheres to
   an M1 Pro, `f32`, one sample: about 205 ns and no allocations,
   against 2.3 us and 32 allocations.
 
+- `Numerics::Portable`, a posture between `Exact` and `Fast`: the
+  reference paths plus the crate's own vector `exp` and `tanh`, and no
+  hardware backend. It promises the same bits in every build and on
+  every machine, within the envelope of the reference; those bits
+  change only in a release whose changelog names the kernel.
+  `Fidelity::Portable` is the matching certificate for a kernel: it
+  serves under `Portable` and `Fast`, and not under `Exact`.
 - The crate's own vector kernels for `exp` and `tanh`, in `f32` and
   `f64`: branch-free safe Rust, no dependency, no feature flag. Under
-  the `Fast` posture they serve every `exp` and `tanh` in every build,
-  as the new `Backend::Vector`, which ends every map chain (so a
-  hardware backend that declines a map hands it to them) and appears
-  in `Backend::tallied`. Measured on an M1 Pro against `libm`, over
+  the `Portable` and `Fast` postures they serve every `exp` and
+  `tanh` in every build, as the new `Backend::Vector`, which ends
+  every map chain (so under `Fast` a hardware backend that declines a
+  map hands it to them) and appears in `Backend::tallied`. Measured on an M1 Pro against `libm`, over
   every `f32` input and sampled `f64` ones: `exp` `f32` 0.85 ns per
   element (3.7 to 5.6 times faster), at most 1 ulp (unit in the last
   place) from `libm`; `tanh` `f32` 1.3 ns (6.1 to 6.7 times), at most
@@ -91,12 +100,20 @@ The format is based on [Keep a Changelog], and this project adheres to
   2 ulp out of order. On x86-64 the loops vectorize at SSE2 and AVX2
   (read from the assembly, not timed), except the standalone `f64`
   `exp` loop at SSE2. The new provided method `Elementary::fast(&self,
-  MapOperation)` is the per-element reading the kernels and `Fast`
-  emitted code call; its default is the exact method, and an
-  out-of-tree element opts in by overriding it.
+  MapOperation)` is the per-element reading the kernels and emitted
+  `Portable` code call; its default is the exact method, and an
+  out-of-tree element opts in by overriding it, with a function of
+  the argument alone.
 
 ### Changed
 
+- **Breaking** for an exhaustive `match`: `Numerics` and `Fidelity`
+  each have a new variant, `Portable`. To migrate, add the arm; code
+  that treated `Fast` as "not `Exact`" usually wants `Portable`
+  beside it. `Backend::Vector` declares its `Map` coverage at
+  `Fidelity::Portable` (it was `Envelope`). The new posture changes no
+  `Fast` result, and in a build with no backend feature `Portable`
+  computes exactly what `Fast` computes.
 - **Breaking**: a plan has no default posture. `BoundEntry::lower`
   and `Network::compile` take it as a required argument:
   `lower(numerics)` and `compile(entry, numerics)`. The
@@ -117,8 +134,8 @@ The format is based on [Keep a Changelog], and this project adheres to
   2 ulp per operation, in every build including the default one; a
   model that uses none of them is unchanged. Training trajectories,
   losses, and printed digits can move accordingly. Nothing changes
-  unless the caller writes `Fast`, at `lower` or `compile` or in a
-  `Numerics::Fast.scope`: an `Exact` plan, `Network::forward`, and a
+  unless the caller writes `Fast` (or the new `Portable`), at `lower`
+  or `compile` or in a scope: an `Exact` plan, `Network::forward`, and a
   direct tensor call outside any scope compute the interpreter's
   bits.
 - **Breaking**: `Numerics::exactly(|| ...)` is replaced by
@@ -153,7 +170,9 @@ The format is based on [Keep a Changelog], and this project adheres to
   outside the crate was consulted under `Exact` too and could not
   tell. To migrate, add the parameter; a kernel that reorders float
   math or approximates answers `None` under `Numerics::Exact`, and
-  one that answers the reference bits can ignore it. With it,
+  under `Numerics::Portable` too unless its bits are the same in every
+  build and on every machine; one that answers the reference bits can
+  ignore the parameter. With it,
   `Fidelity::meets` and `Coverage::meets` take a `Numerics` instead of
   a `Fidelity`, and `Numerics::fidelity` is removed: write
   `meets(Numerics::Exact)` for `meets(Fidelity::BitIdentical)` and

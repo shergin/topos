@@ -4,11 +4,11 @@
 //!
 //! A function emitted from an `Exact` plan must return, bit for bit,
 //! what `Network::forward`, the exact plan run, and the reverse mode
-//! compute. A function emitted from a `Fast` plan (the `_fast` files,
-//! written for every case with maps) must return, bit for bit, what a
-//! `Fast` run of the same plan computes in a build with no hardware
-//! map backend, and in every build stay near `Network::forward`, with
-//! a bound pinned per case from a measurement.
+//! compute. A function emitted from a `Portable` plan (the `_portable`
+//! files, written for every case with maps) must return, bit for bit,
+//! what a run of that plan computes, in every build, and stay near
+//! `Network::forward`, with a bound pinned per case from a
+//! measurement.
 //!
 //! Every case runs over several input vectors, among them one seeded
 //! with infinities, NaNs, and signed zeros, and over two parameter
@@ -40,7 +40,7 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/emitted/mlp_tanh_batch_fast.rs"
+        "/tests/emitted/mlp_tanh_batch_portable.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -48,7 +48,7 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/emitted/elementwise_fast.rs"
+        "/tests/emitted/elementwise_portable.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -60,7 +60,7 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/emitted/inputs_only_fast.rs"
+        "/tests/emitted/inputs_only_portable.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -68,7 +68,7 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/emitted/scalars_fast.rs"
+        "/tests/emitted/scalars_portable.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -76,7 +76,7 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/emitted/wide_fast.rs"
+        "/tests/emitted/wide_portable.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -88,7 +88,7 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/emitted/reductions_fast.rs"
+        "/tests/emitted/reductions_portable.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -108,7 +108,7 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/emitted/heads_fast.rs"
+        "/tests/emitted/heads_portable.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -116,7 +116,7 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/emitted/embedding_fast.rs"
+        "/tests/emitted/embedding_portable.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -128,7 +128,7 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/emitted/folds_fast.rs"
+        "/tests/emitted/folds_portable.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -136,7 +136,7 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/emitted/degenerate_fast.rs"
+        "/tests/emitted/degenerate_portable.rs"
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -323,13 +323,12 @@ enum Oracle {
     /// A function emitted from the `Exact` plan, held bit for bit to
     /// `Network::forward`, the exact plan run, and the reverse mode.
     Exact,
-    /// A function emitted from the `Fast` plan, held bit for bit to a
-    /// `Fast` run of the same plan. This holds only in a build with no
-    /// hardware map backend, where the run reads every map through
-    /// the same `Elementary::fast`.
-    #[cfg_attr(any(feature = "accelerate", feature = "metal"), allow(dead_code))]
-    FastRun,
-    /// A function emitted from the `Fast` plan, held near
+    /// A function emitted from the `Portable` plan, held bit for bit
+    /// to a run of the same plan. It holds in every build, because the
+    /// posture admits no hardware backend and both read every map
+    /// through the same `Elementary::fast`.
+    PortableRun,
+    /// A function emitted from the `Portable` plan, held near
     /// `Network::forward`: special values in the same positions, and
     /// every finite element within `bound` of the envelope unit; see
     /// [`envelope_ratio`].
@@ -369,23 +368,22 @@ fn interpreter_feeds<'feeds, E: Bits>(
     })
 }
 
-/// Asserts that `returned` holds exactly the bits a run of `fast`, the
-/// case's `Fast` plan, computes for every result.
-#[cfg_attr(any(feature = "accelerate", feature = "metal"), allow(dead_code))]
-fn assert_matches_fast_run<E: Bits>(
+/// Asserts that `returned` holds exactly the bits a run of `portable`,
+/// the case's `Portable` plan, computes for every result.
+fn assert_matches_portable_run<E: Bits>(
     subject: &str,
     case: &Case<E>,
-    fast: &Plan<E>,
+    portable: &Plan<E>,
     parameters: &Parameters<E>,
     feeds: &[Feed<E>],
     returned: &[&[E]],
 ) {
-    let run = fast.forward(parameters, interpreter_feeds(case, feeds));
+    let run = portable.forward(parameters, interpreter_feeds(case, feeds));
     let results = case.results();
     assert_eq!(results.len(), returned.len(), "{subject}: result count");
     for (position, (&symbol, &actual)) in results.iter().zip(returned).enumerate() {
         let subject = format!("{subject}, result {position}");
-        assert_bitwise(&subject, "the fast plan run", run.of(symbol), actual);
+        assert_bitwise(&subject, "the portable plan run", run.of(symbol), actual);
     }
 }
 
@@ -465,10 +463,10 @@ fn assert_case_conforms<E: Bits>(
     mut call: impl FnMut(&Sources<E>, usize) -> (Vec<Feed<E>>, Vec<Vec<E>>),
 ) {
     let exact = case.exact_plan();
-    let fast = case.fast_plan();
+    let portable = case.portable_plan();
     let plan = match oracle {
         Oracle::Exact => &exact,
-        Oracle::FastRun | Oracle::Near { .. } => &fast,
+        Oracle::PortableRun | Oracle::Near { .. } => &portable,
     };
     let mut worst = 0.0_f64;
     for (set, parameters) in parameter_sets(case).iter().enumerate() {
@@ -481,8 +479,10 @@ fn assert_case_conforms<E: Bits>(
                 Oracle::Exact => {
                     assert_conforms(&subject, case, &exact, parameters, &inputs, &returned);
                 }
-                Oracle::FastRun => {
-                    assert_matches_fast_run(&subject, case, &fast, parameters, &inputs, &returned);
+                Oracle::PortableRun => {
+                    assert_matches_portable_run(
+                        &subject, case, &portable, parameters, &inputs, &returned,
+                    );
                 }
                 Oracle::Near { .. } => {
                     let ratio = worst_ratio(&subject, case, parameters, &inputs, &returned);
@@ -845,27 +845,31 @@ fn mlp_tanh_batch_conforms_in_f32() {
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn mlp_tanh_batch_fast_matches_the_fast_run_in_f64() {
-    mlp_tanh_batch_runs::<f64>(Oracle::FastRun, emitted::mlp_tanh_batch_fast);
+fn mlp_tanh_batch_portable_matches_the_portable_run_in_f64() {
+    mlp_tanh_batch_runs::<f64>(Oracle::PortableRun, emitted::mlp_tanh_batch_portable);
 }
 
 /// Measured worst envelope ratio: 1.36; pinned at 4.
 #[test]
-fn mlp_tanh_batch_fast_stays_near_the_interpreter_in_f64() {
-    mlp_tanh_batch_runs::<f64>(Oracle::Near { bound: 4.0 }, emitted::mlp_tanh_batch_fast);
+fn mlp_tanh_batch_portable_stays_near_the_interpreter_in_f64() {
+    mlp_tanh_batch_runs::<f64>(
+        Oracle::Near { bound: 4.0 },
+        emitted::mlp_tanh_batch_portable,
+    );
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn mlp_tanh_batch_fast_matches_the_fast_run_in_f32() {
-    mlp_tanh_batch_runs::<f32>(Oracle::FastRun, emitted::mlp_tanh_batch_fast);
+fn mlp_tanh_batch_portable_matches_the_portable_run_in_f32() {
+    mlp_tanh_batch_runs::<f32>(Oracle::PortableRun, emitted::mlp_tanh_batch_portable);
 }
 
 /// Measured worst envelope ratio: 0.99; pinned at 2.
 #[test]
-fn mlp_tanh_batch_fast_stays_near_the_interpreter_in_f32() {
-    mlp_tanh_batch_runs::<f32>(Oracle::Near { bound: 2.0 }, emitted::mlp_tanh_batch_fast);
+fn mlp_tanh_batch_portable_stays_near_the_interpreter_in_f32() {
+    mlp_tanh_batch_runs::<f32>(
+        Oracle::Near { bound: 2.0 },
+        emitted::mlp_tanh_batch_portable,
+    );
 }
 
 #[test]
@@ -879,27 +883,25 @@ fn elementwise_conforms_in_f32() {
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn elementwise_fast_matches_the_fast_run_in_f64() {
-    elementwise_runs::<f64>(Oracle::FastRun, emitted::elementwise_fast);
+fn elementwise_portable_matches_the_portable_run_in_f64() {
+    elementwise_runs::<f64>(Oracle::PortableRun, emitted::elementwise_portable);
 }
 
 /// Measured worst envelope ratio: 48.6; pinned at 100.
 #[test]
-fn elementwise_fast_stays_near_the_interpreter_in_f64() {
-    elementwise_runs::<f64>(Oracle::Near { bound: 100.0 }, emitted::elementwise_fast);
+fn elementwise_portable_stays_near_the_interpreter_in_f64() {
+    elementwise_runs::<f64>(Oracle::Near { bound: 100.0 }, emitted::elementwise_portable);
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn elementwise_fast_matches_the_fast_run_in_f32() {
-    elementwise_runs::<f32>(Oracle::FastRun, emitted::elementwise_fast);
+fn elementwise_portable_matches_the_portable_run_in_f32() {
+    elementwise_runs::<f32>(Oracle::PortableRun, emitted::elementwise_portable);
 }
 
 /// Measured worst envelope ratio: 7.04; pinned at 16.
 #[test]
-fn elementwise_fast_stays_near_the_interpreter_in_f32() {
-    elementwise_runs::<f32>(Oracle::Near { bound: 16.0 }, emitted::elementwise_fast);
+fn elementwise_portable_stays_near_the_interpreter_in_f32() {
+    elementwise_runs::<f32>(Oracle::Near { bound: 16.0 }, emitted::elementwise_portable);
 }
 
 #[test]
@@ -923,27 +925,25 @@ fn inputs_only_conforms_in_f32() {
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn inputs_only_fast_matches_the_fast_run_in_f64() {
-    inputs_only_runs::<f64>(Oracle::FastRun, emitted::inputs_only_fast);
+fn inputs_only_portable_matches_the_portable_run_in_f64() {
+    inputs_only_runs::<f64>(Oracle::PortableRun, emitted::inputs_only_portable);
 }
 
 /// Measured worst envelope ratio: 0.48; pinned at 1.
 #[test]
-fn inputs_only_fast_stays_near_the_interpreter_in_f64() {
-    inputs_only_runs::<f64>(Oracle::Near { bound: 1.0 }, emitted::inputs_only_fast);
+fn inputs_only_portable_stays_near_the_interpreter_in_f64() {
+    inputs_only_runs::<f64>(Oracle::Near { bound: 1.0 }, emitted::inputs_only_portable);
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn inputs_only_fast_matches_the_fast_run_in_f32() {
-    inputs_only_runs::<f32>(Oracle::FastRun, emitted::inputs_only_fast);
+fn inputs_only_portable_matches_the_portable_run_in_f32() {
+    inputs_only_runs::<f32>(Oracle::PortableRun, emitted::inputs_only_portable);
 }
 
 /// Measured worst envelope ratio: 0.48; pinned at 1.
 #[test]
-fn inputs_only_fast_stays_near_the_interpreter_in_f32() {
-    inputs_only_runs::<f32>(Oracle::Near { bound: 1.0 }, emitted::inputs_only_fast);
+fn inputs_only_portable_stays_near_the_interpreter_in_f32() {
+    inputs_only_runs::<f32>(Oracle::Near { bound: 1.0 }, emitted::inputs_only_portable);
 }
 
 #[test]
@@ -957,27 +957,25 @@ fn scalars_conform_in_f32() {
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn scalars_fast_matches_the_fast_run_in_f64() {
-    scalars_runs::<f64>(Oracle::FastRun, emitted::scalars_fast);
+fn scalars_portable_matches_the_portable_run_in_f64() {
+    scalars_runs::<f64>(Oracle::PortableRun, emitted::scalars_portable);
 }
 
 /// Measured worst envelope ratio: 0.17; pinned at 0.5.
 #[test]
-fn scalars_fast_stays_near_the_interpreter_in_f64() {
-    scalars_runs::<f64>(Oracle::Near { bound: 0.5 }, emitted::scalars_fast);
+fn scalars_portable_stays_near_the_interpreter_in_f64() {
+    scalars_runs::<f64>(Oracle::Near { bound: 0.5 }, emitted::scalars_portable);
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn scalars_fast_matches_the_fast_run_in_f32() {
-    scalars_runs::<f32>(Oracle::FastRun, emitted::scalars_fast);
+fn scalars_portable_matches_the_portable_run_in_f32() {
+    scalars_runs::<f32>(Oracle::PortableRun, emitted::scalars_portable);
 }
 
 /// Measured worst envelope ratio: 0.17; pinned at 0.5.
 #[test]
-fn scalars_fast_stays_near_the_interpreter_in_f32() {
-    scalars_runs::<f32>(Oracle::Near { bound: 0.5 }, emitted::scalars_fast);
+fn scalars_portable_stays_near_the_interpreter_in_f32() {
+    scalars_runs::<f32>(Oracle::Near { bound: 0.5 }, emitted::scalars_portable);
 }
 
 #[test]
@@ -991,27 +989,25 @@ fn wide_conforms_in_f32() {
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn wide_fast_matches_the_fast_run_in_f64() {
-    wide_runs::<f64>(Oracle::FastRun, emitted::wide_fast);
+fn wide_portable_matches_the_portable_run_in_f64() {
+    wide_runs::<f64>(Oracle::PortableRun, emitted::wide_portable);
 }
 
 /// Measured worst envelope ratio: 0.33; pinned at 1.
 #[test]
-fn wide_fast_stays_near_the_interpreter_in_f64() {
-    wide_runs::<f64>(Oracle::Near { bound: 1.0 }, emitted::wide_fast);
+fn wide_portable_stays_near_the_interpreter_in_f64() {
+    wide_runs::<f64>(Oracle::Near { bound: 1.0 }, emitted::wide_portable);
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn wide_fast_matches_the_fast_run_in_f32() {
-    wide_runs::<f32>(Oracle::FastRun, emitted::wide_fast);
+fn wide_portable_matches_the_portable_run_in_f32() {
+    wide_runs::<f32>(Oracle::PortableRun, emitted::wide_portable);
 }
 
 /// Measured worst envelope ratio: 0.33; pinned at 1.
 #[test]
-fn wide_fast_stays_near_the_interpreter_in_f32() {
-    wide_runs::<f32>(Oracle::Near { bound: 1.0 }, emitted::wide_fast);
+fn wide_portable_stays_near_the_interpreter_in_f32() {
+    wide_runs::<f32>(Oracle::Near { bound: 1.0 }, emitted::wide_portable);
 }
 
 #[test]
@@ -1035,27 +1031,25 @@ fn reductions_conform_in_f32() {
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn reductions_fast_matches_the_fast_run_in_f64() {
-    reductions_runs::<f64>(Oracle::FastRun, emitted::reductions_fast);
+fn reductions_portable_matches_the_portable_run_in_f64() {
+    reductions_runs::<f64>(Oracle::PortableRun, emitted::reductions_portable);
 }
 
 /// Measured worst envelope ratio: 0.41; pinned at 1.
 #[test]
-fn reductions_fast_stays_near_the_interpreter_in_f64() {
-    reductions_runs::<f64>(Oracle::Near { bound: 1.0 }, emitted::reductions_fast);
+fn reductions_portable_stays_near_the_interpreter_in_f64() {
+    reductions_runs::<f64>(Oracle::Near { bound: 1.0 }, emitted::reductions_portable);
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn reductions_fast_matches_the_fast_run_in_f32() {
-    reductions_runs::<f32>(Oracle::FastRun, emitted::reductions_fast);
+fn reductions_portable_matches_the_portable_run_in_f32() {
+    reductions_runs::<f32>(Oracle::PortableRun, emitted::reductions_portable);
 }
 
 /// Measured worst envelope ratio: 0.46; pinned at 1.
 #[test]
-fn reductions_fast_stays_near_the_interpreter_in_f32() {
-    reductions_runs::<f32>(Oracle::Near { bound: 1.0 }, emitted::reductions_fast);
+fn reductions_portable_stays_near_the_interpreter_in_f32() {
+    reductions_runs::<f32>(Oracle::Near { bound: 1.0 }, emitted::reductions_portable);
 }
 
 #[test]
@@ -1099,27 +1093,25 @@ fn heads_conform_in_f32() {
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn heads_fast_matches_the_fast_run_in_f64() {
-    heads_runs::<f64>(Oracle::FastRun, emitted::heads_fast);
+fn heads_portable_matches_the_portable_run_in_f64() {
+    heads_runs::<f64>(Oracle::PortableRun, emitted::heads_portable);
 }
 
 /// Measured worst envelope ratio: 3.82; pinned at 8.
 #[test]
-fn heads_fast_stays_near_the_interpreter_in_f64() {
-    heads_runs::<f64>(Oracle::Near { bound: 8.0 }, emitted::heads_fast);
+fn heads_portable_stays_near_the_interpreter_in_f64() {
+    heads_runs::<f64>(Oracle::Near { bound: 8.0 }, emitted::heads_portable);
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn heads_fast_matches_the_fast_run_in_f32() {
-    heads_runs::<f32>(Oracle::FastRun, emitted::heads_fast);
+fn heads_portable_matches_the_portable_run_in_f32() {
+    heads_runs::<f32>(Oracle::PortableRun, emitted::heads_portable);
 }
 
 /// Measured worst envelope ratio: 0.77; pinned at 2.
 #[test]
-fn heads_fast_stays_near_the_interpreter_in_f32() {
-    heads_runs::<f32>(Oracle::Near { bound: 2.0 }, emitted::heads_fast);
+fn heads_portable_stays_near_the_interpreter_in_f32() {
+    heads_runs::<f32>(Oracle::Near { bound: 2.0 }, emitted::heads_portable);
 }
 
 #[test]
@@ -1133,27 +1125,25 @@ fn embedding_conforms_in_f32() {
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn embedding_fast_matches_the_fast_run_in_f64() {
-    embedding_runs::<f64>(Oracle::FastRun, emitted::embedding_fast);
+fn embedding_portable_matches_the_portable_run_in_f64() {
+    embedding_runs::<f64>(Oracle::PortableRun, emitted::embedding_portable);
 }
 
 /// Measured worst envelope ratio: 0.92; pinned at 2.
 #[test]
-fn embedding_fast_stays_near_the_interpreter_in_f64() {
-    embedding_runs::<f64>(Oracle::Near { bound: 2.0 }, emitted::embedding_fast);
+fn embedding_portable_stays_near_the_interpreter_in_f64() {
+    embedding_runs::<f64>(Oracle::Near { bound: 2.0 }, emitted::embedding_portable);
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn embedding_fast_matches_the_fast_run_in_f32() {
-    embedding_runs::<f32>(Oracle::FastRun, emitted::embedding_fast);
+fn embedding_portable_matches_the_portable_run_in_f32() {
+    embedding_runs::<f32>(Oracle::PortableRun, emitted::embedding_portable);
 }
 
 /// Measured worst envelope ratio: 2.03; pinned at 4.
 #[test]
-fn embedding_fast_stays_near_the_interpreter_in_f32() {
-    embedding_runs::<f32>(Oracle::Near { bound: 4.0 }, emitted::embedding_fast);
+fn embedding_portable_stays_near_the_interpreter_in_f32() {
+    embedding_runs::<f32>(Oracle::Near { bound: 4.0 }, emitted::embedding_portable);
 }
 
 #[test]
@@ -1177,27 +1167,25 @@ fn folds_conform_in_f32() {
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn folds_fast_matches_the_fast_run_in_f64() {
-    folds_runs::<f64>(Oracle::FastRun, emitted::folds_fast);
+fn folds_portable_matches_the_portable_run_in_f64() {
+    folds_runs::<f64>(Oracle::PortableRun, emitted::folds_portable);
 }
 
 /// Measured worst envelope ratio: 14.0; pinned at 32.
 #[test]
-fn folds_fast_stays_near_the_interpreter_in_f64() {
-    folds_runs::<f64>(Oracle::Near { bound: 32.0 }, emitted::folds_fast);
+fn folds_portable_stays_near_the_interpreter_in_f64() {
+    folds_runs::<f64>(Oracle::Near { bound: 32.0 }, emitted::folds_portable);
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn folds_fast_matches_the_fast_run_in_f32() {
-    folds_runs::<f32>(Oracle::FastRun, emitted::folds_fast);
+fn folds_portable_matches_the_portable_run_in_f32() {
+    folds_runs::<f32>(Oracle::PortableRun, emitted::folds_portable);
 }
 
 /// Measured worst envelope ratio: 10.1; pinned at 24.
 #[test]
-fn folds_fast_stays_near_the_interpreter_in_f32() {
-    folds_runs::<f32>(Oracle::Near { bound: 24.0 }, emitted::folds_fast);
+fn folds_portable_stays_near_the_interpreter_in_f32() {
+    folds_runs::<f32>(Oracle::Near { bound: 24.0 }, emitted::folds_portable);
 }
 
 #[test]
@@ -1211,27 +1199,25 @@ fn degenerate_conforms_in_f32() {
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn degenerate_fast_matches_the_fast_run_in_f64() {
-    degenerate_runs::<f64>(Oracle::FastRun, emitted::degenerate_fast);
+fn degenerate_portable_matches_the_portable_run_in_f64() {
+    degenerate_runs::<f64>(Oracle::PortableRun, emitted::degenerate_portable);
 }
 
 /// Measured worst envelope ratio: 0, every result exact; pinned at 0.
 #[test]
-fn degenerate_fast_stays_near_the_interpreter_in_f64() {
-    degenerate_runs::<f64>(Oracle::Near { bound: 0.0 }, emitted::degenerate_fast);
+fn degenerate_portable_stays_near_the_interpreter_in_f64() {
+    degenerate_runs::<f64>(Oracle::Near { bound: 0.0 }, emitted::degenerate_portable);
 }
 
 #[test]
-#[cfg(not(any(feature = "accelerate", feature = "metal")))]
-fn degenerate_fast_matches_the_fast_run_in_f32() {
-    degenerate_runs::<f32>(Oracle::FastRun, emitted::degenerate_fast);
+fn degenerate_portable_matches_the_portable_run_in_f32() {
+    degenerate_runs::<f32>(Oracle::PortableRun, emitted::degenerate_portable);
 }
 
 /// Measured worst envelope ratio: 0, every result exact; pinned at 0.
 #[test]
-fn degenerate_fast_stays_near_the_interpreter_in_f32() {
-    degenerate_runs::<f32>(Oracle::Near { bound: 0.0 }, emitted::degenerate_fast);
+fn degenerate_portable_stays_near_the_interpreter_in_f32() {
+    degenerate_runs::<f32>(Oracle::Near { bound: 0.0 }, emitted::degenerate_portable);
 }
 
 #[test]
@@ -1426,12 +1412,12 @@ fn an_embedding_call_allocates_nothing() {
 }
 
 #[test]
-fn sources_serve_either_posture() {
+fn sources_serve_either_reading() {
     let case = cases::elementwise::<f64>();
     let parameters = &parameter_sets(&case)[1];
     let exact = case.exact_plan().sources(parameters);
-    let fast = case.fast_plan().sources(parameters);
-    assert_eq!(exact.fingerprint(), fast.fingerprint());
+    let portable = case.portable_plan().sources(parameters);
+    assert_eq!(exact.fingerprint(), portable.fingerprint());
     let left = feed::<f64, 12>(1, 0);
     let right = feed::<f64, 12>(1, 1);
     let bits = |arrays: Vec<Vec<f64>>| -> Vec<u64> {
@@ -1442,27 +1428,30 @@ fn sources_serve_either_posture() {
             .collect()
     };
     let exact_by_exact = bits(arrays!(emitted::elementwise(&exact, &left, &right); 0, 1, 2, 3));
-    let exact_by_fast = bits(arrays!(emitted::elementwise(&fast, &left, &right); 0, 1, 2, 3));
+    let exact_by_portable =
+        bits(arrays!(emitted::elementwise(&portable, &left, &right); 0, 1, 2, 3));
     assert_eq!(
-        exact_by_exact, exact_by_fast,
-        "the exact function read the fast block differently"
+        exact_by_exact, exact_by_portable,
+        "the exact function read the portable block differently"
     );
-    let fast_by_fast = bits(arrays!(emitted::elementwise_fast(&fast, &left, &right); 0, 1, 2, 3));
-    let fast_by_exact = bits(arrays!(emitted::elementwise_fast(&exact, &left, &right); 0, 1, 2, 3));
+    let portable_by_portable =
+        bits(arrays!(emitted::elementwise_portable(&portable, &left, &right); 0, 1, 2, 3));
+    let portable_by_exact =
+        bits(arrays!(emitted::elementwise_portable(&exact, &left, &right); 0, 1, 2, 3));
     assert_eq!(
-        fast_by_fast, fast_by_exact,
-        "the fast function read the exact block differently"
+        portable_by_portable, portable_by_exact,
+        "the portable function read the exact block differently"
     );
 }
 
 #[test]
-fn a_fast_tanh_call_allocates_nothing() {
+fn a_portable_tanh_call_allocates_nothing() {
     let case = cases::mlp_tanh_batch::<f64>();
-    let sources = case.fast_plan().sources(&case.network.parameters());
+    let sources = case.portable_plan().sources(&case.network.parameters());
     let input = feed::<f64, 32>(0, 0);
     let before = allocations();
-    let output = emitted::mlp_tanh_batch_fast(black_box(&sources), black_box(&input));
+    let output = emitted::mlp_tanh_batch_portable(black_box(&sources), black_box(&input));
     let after = allocations();
     black_box(output);
-    assert_eq!(after - before, 0, "a call with fast maps allocated");
+    assert_eq!(after - before, 0, "a call with portable maps allocated");
 }

@@ -19,7 +19,7 @@ impl Manifest for Fused {
         match formula {
             // `windowed_product` computes through the gemm seam in
             // the recorded accumulation order: exactly as faithful as
-            // the composition it replaces, under either posture,
+            // the composition it replaces, under every posture,
             // because the interior product walks the same chain.
             Formula::WindowProduct => Coverage::Serves {
                 fidelity: Fidelity::Composed,
@@ -29,8 +29,8 @@ impl Manifest for Fused {
             // chain and falls back to composing the recorded formula
             // through the same payload operations the rules make, so
             // the chain's own admission keeps `Exact` runs on the
-            // reference and the envelope enters only through an
-            // admitted kernel under `Fast`.
+            // reference and the envelope enters only through a
+            // kernel the run's posture admits.
             Formula::BatchNormTraining => Coverage::Serves {
                 fidelity: Fidelity::Composed,
                 precisions: Precision::ALL,
@@ -38,7 +38,7 @@ impl Manifest for Fused {
             // `max_pooled` folds each window with `maximum` in the
             // recorded lane order — a direct walk that materializes
             // no lane views and consults no chain — so its bits are
-            // the reference bits in every build, under either
+            // the reference bits in every build, under every
             // posture: the one absolute bit-identity cell.
             Formula::ReduceWindow => Coverage::Serves {
                 fidelity: Fidelity::BitIdentical,

@@ -13,7 +13,7 @@
 /// - node 5, shaped `[]`
 #[rustfmt::skip]
 #[allow(clippy::all)]
-pub fn scalars_fast<E: topos::Element + Copy>(
+pub fn scalars_portable<E: topos::Element + Copy>(
     sources: &topos::Sources<E>,
     input_1: &[E; 1],
     input_2: &[E; 1],

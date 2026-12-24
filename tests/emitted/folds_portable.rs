@@ -18,7 +18,7 @@
 /// - node 55, shaped `[2]`
 #[rustfmt::skip]
 #[allow(clippy::all)]
-pub fn folds_fast<E: topos::Element + Copy>(
+pub fn folds_portable<E: topos::Element + Copy>(
     sources: &topos::Sources<E>,
     input_0: &[E; 98],
 ) -> ([E; 1], [E; 98], [E; 98], [E; 98], [E; 54], [E; 3], [E; 54], [E; 2]) {

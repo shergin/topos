@@ -845,11 +845,12 @@ impl<Element: Elementary> Tensor<Element> {
         // A constant, or a view with no buffer worth offering, maps
         // element by element. Where the posture admits the chain's
         // in-process member, each element takes the reading that
-        // member would have given it. In a build where no hardware
-        // backend serves maps, a map therefore answers the same bits
-        // whatever storage its operand has; with one compiled, a
-        // buffer it takes may differ from a view it never sees,
-        // within the envelope.
+        // member would have given it. Under `Portable`, and under
+        // `Fast` in a build where no hardware backend serves maps, a
+        // map therefore answers the same bits whatever storage its
+        // operand has. Under `Fast` with one compiled, a buffer it
+        // takes may differ from a view it never sees, within the
+        // envelope.
         if admitted(Backend::Vector, Formula::Map, numerics) {
             return self.map(fast);
         }

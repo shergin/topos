@@ -6,8 +6,10 @@
 //! backend chain is offered a matrix multiplication through its `gemm`
 //! hook and answers it with the published reference kernel. The hook
 //! is also handed the run's *posture*, a `Numerics`: `Exact` asks for
-//! the reference bits, `Fast` lets a quicker kernel round differently.
-//! It may answer only what meets that posture.
+//! the reference bits, `Portable` lets a kernel approximate as long as
+//! its bits are the same on every machine, and `Fast` lets a quicker
+//! kernel round differently. It may answer only what meets that
+//! posture.
 //!
 //! The point is what the example does *not* contain: no tensor code,
 //! no derivative rules, no engine hooks — `unfold`, `backward`,
@@ -158,7 +160,8 @@ impl Elementary for Audited {
     /// The posture goes unread here because the reference product
     /// meets every posture. A kernel that adds in another order, or
     /// approximates, would answer `None` under `Numerics::Exact`, and
-    /// the built-in path would compute instead.
+    /// under `Numerics::Portable` too if its bits depend on the
+    /// machine; the built-in path would compute instead.
     fn gemm(task: &GemmTask<'_, Self>, _numerics: Numerics) -> Option<Vec<Self>> {
         OFFERED.fetch_add(1, Ordering::Relaxed);
         Some(reference::multiply(task))

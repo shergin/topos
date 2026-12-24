@@ -54,7 +54,15 @@ The catalog matches structures over the frozen columns — a windowed product, a
 
 ## Exact and Fast
 
-Results are a function of the payloads, the compiled features, the numerics posture, and the machine. `Network::forward` and `interpret` are exact by construction: their bits are the same in every build, on every platform, and neither takes a posture. A plan under `Numerics::Exact` computes those same bits in the same process, whatever backend features are compiled in. Under `Fast` a backend may serve large products with sums in its own order, and in every build `exp` and `tanh` run on the crate's own vector kernels, within 2 units in the last place of the reference; that is a labeled choice you make at `lower`, which has no default, never a silent effect of a feature flag. Tensor arithmetic outside a run, such as an optimizer step, computes the reference bits too; `Numerics::Fast.scope(|| ...)` lets the faster kernels serve it.
+The numerics posture you name at `lower` decides what a result may depend on, besides the model and its numbers. Each row allows everything the row above it allows:
+
+| posture | the bits depend on | which kernels may serve |
+|---|---|---|
+| `Numerics::Exact` | the spec and the payloads | the reference paths |
+| `Numerics::Portable` | and the crate version | and the crate's own vector `exp` and `tanh` |
+| `Numerics::Fast` | and the features and the machine | and the hardware backends |
+
+`Network::forward` and `interpret` are exact by construction: their bits are the same in every build, on every platform, and neither takes a posture. A plan under `Numerics::Exact` computes those same bits in the same process, whatever backend features are compiled in. Under `Portable`, `exp` and `tanh` run on the crate's own vector kernels, within 2 units in the last place of the reference, and the answer is the same in every build and on every machine. Under `Fast` a hardware backend may also serve, adding large sums in its own order; in a build with no backend feature it computes exactly what `Portable` does. Each is a labeled choice you make at `lower`, which has no default, never a silent effect of a feature flag. Tensor arithmetic outside a run, such as an optimizer step, computes the reference bits too; `Numerics::Fast.scope(|| ...)` lets the faster kernels serve it.
 
 {{figure plan_exact_fast}}
 

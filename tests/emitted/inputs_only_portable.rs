@@ -13,7 +13,7 @@
 /// - node 4, shaped `[2, 3]`
 #[rustfmt::skip]
 #[allow(clippy::all)]
-pub fn inputs_only_fast<E: topos::Element + Copy>(
+pub fn inputs_only_portable<E: topos::Element + Copy>(
     sources: &topos::Sources<E>,
     input_0: &[E; 6],
     input_1: &[E; 6],

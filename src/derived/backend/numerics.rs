@@ -1,33 +1,50 @@
 use std::cell::Cell;
 
-/// The numerics posture of an execution scope: the fidelity
-/// it demands of every kernel.
+/// The numerics posture of an execution scope: the fidelity it
+/// demands of every kernel, and so what its results may depend on.
 ///
-/// `Exact` demands the bit-identity fidelity — the reference *bits*, in
-/// every build. Today no offer-dispatched kernel meets it, so chain
-/// work computes on the built-in reference paths, while the fused
-/// cells serve under both postures: the reduce-window walk answers
-/// the reference bits outright, and the composed cells honor the
-/// demand by composing on the reference paths. `Fast` demands only
-/// the envelope fidelity: the chain as compiled, backends engaging
+/// The three postures form a chain. Each admits every kernel the
+/// one before it admits, and lets a result depend on one more
+/// thing.
+///
+/// `Exact` demands the reference *bits*. A result is a function of
+/// the spec and the payloads, the same in every build. Today no
+/// offer-dispatched kernel meets it, so chain work computes on the
+/// built-in reference paths, while the fused cells serve under every
+/// posture: the reduce-window walk answers the reference bits
+/// outright, and the composed cells honor the demand by composing on
+/// the reference paths.
+///
+/// `Portable` also admits the crate's own vector kernels, which
+/// serve `exp` and `tanh` maps several times faster than the scalar
+/// reference and within two units in the last place of it. They are
+/// plain arithmetic that every target rounds the same way, so a
+/// result also depends on the crate version and on nothing else: the
+/// same bits in every build and on every machine. It differs from
+/// `Exact` wherever a run takes an exponential or a hyperbolic
+/// tangent of a buffer (an activation, a softmax, a cross-entropy)
+/// and agrees bit for bit everywhere else.
+///
+/// `Fast` also admits the hardware backends of the build, engaging
 /// above their per-task thresholds, which are cost heuristics inside
-/// this posture, never correctness boundaries.
+/// this posture, never correctness boundaries. A result also depends
+/// on the compiled features and the machine. In a build with no
+/// backend feature `Fast` has nothing more to pick than `Portable`,
+/// so the two agree bit for bit there: a cargo feature is the one
+/// thing that can make a result depend on the machine, and only for
+/// a plan or a scope that said `Fast`.
 ///
-/// One chain member is in every build: the crate's own vector
-/// kernels serve `exp` and `tanh` maps under `Fast`, several times
-/// faster than the scalar reference and within two units in the last
-/// place of it. So `Fast` and `Exact` differ in the default build
-/// too, wherever a run takes an exponential or a hyperbolic tangent
-/// of a buffer — an activation, a softmax, a cross-entropy — and
-/// agree bit for bit everywhere else.
+/// One exception holds under every posture. A not-a-number stays a
+/// not-a-number, but IEEE 754 leaves its sign and payload to the
+/// target, so "the same bits" is a promise about every other value.
 ///
 /// The posture is a value, not a build flag: it is the argument of
 /// [`BoundEntry::lower`](crate::BoundEntry::lower) and
 /// [`Network::compile`](crate::Network::compile), stored in the plan
 /// and installed for each of its runs, so an exact result and a fast
 /// result of one entry are comparable in one process. A plan has no
-/// default posture: the two would silently answer different numbers,
-/// so the caller states which one where the plan is made. A
+/// default posture: the postures would silently answer different
+/// numbers, so the caller states which one where the plan is made. A
 /// host-side payload call outside any run cannot take an argument,
 /// so it computes the element's own arithmetic, the reference bits,
 /// unless a [`scope`](Numerics::scope) licenses the extent. The
@@ -45,9 +62,13 @@ pub enum Numerics {
     /// Only bit-certified kernels serve: the reference bits, the
     /// same in every build.
     Exact,
-    /// The compiled backend chain: hardware kernels above their cost
-    /// thresholds, and the crate's own vector kernels for `exp` and
-    /// `tanh` maps in every build.
+    /// The crate's own vector kernels also serve, for `exp` and
+    /// `tanh` maps: within the envelope of the reference, and the
+    /// same bits in every build and on every machine.
+    Portable,
+    /// The whole compiled backend chain: the vector kernels, and
+    /// hardware kernels above their cost thresholds, whose bits
+    /// depend on the features and the machine.
     Fast,
 }
 

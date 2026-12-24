@@ -511,7 +511,7 @@ fn an_input_selection_that_is_also_a_result_is_refused() {
 
 #[test]
 fn the_text_does_not_depend_on_the_element_type() {
-    for numerics in [Numerics::Exact, Numerics::Fast] {
+    for numerics in [Numerics::Exact, Numerics::Portable, Numerics::Fast] {
         let single: Tape<f32> = Tape::new();
         let single_root = layered(&single);
         let single = single.into_network();
@@ -530,7 +530,7 @@ fn the_text_does_not_depend_on_backward() {
     let tape: Tape<f64> = Tape::new();
     let root = layered(&tape);
     let network = tape.into_network();
-    for numerics in [Numerics::Exact, Numerics::Fast] {
+    for numerics in [Numerics::Exact, Numerics::Portable, Numerics::Fast] {
         let plain = emitted(&network.entry([root]).lower(numerics));
         let backward = emitted(&network.entry([root]).backward().lower(numerics));
         assert_eq!(plain, backward);
@@ -538,7 +538,7 @@ fn the_text_does_not_depend_on_backward() {
 }
 
 #[test]
-fn a_plan_without_maps_reads_the_same_under_either_posture() {
+fn a_plan_without_maps_reads_the_same_under_every_posture() {
     let tape: Tape<f64> = Tape::new();
     let x = tape.input(Tensor::new([2, 3], [0.0; 6]));
     let weights = tape.parameter(Tensor::new([3, 4], [0.0; 12]));
@@ -550,9 +550,11 @@ fn a_plan_without_maps_reads_the_same_under_either_posture() {
         .symbol();
     let network = tape.into_network();
     let exact = emitted(&network.entry([root]).lower(Numerics::Exact));
-    let fast = emitted(&network.entry([root]).lower(Numerics::Fast));
-    assert_eq!(exact, fast);
-    assert!(!fast.contains("fast("));
+    for numerics in [Numerics::Portable, Numerics::Fast] {
+        let text = emitted(&network.entry([root]).lower(numerics));
+        assert_eq!(text, exact, "{numerics:?}");
+    }
+    assert!(!exact.contains("fast("));
 }
 
 /// Returns the variant name the fast reading of `operation` spells and
@@ -581,6 +583,8 @@ fn the_postures_differ_exactly_in_their_map_calls() {
     let network = tape.into_network();
     let exact = emitted(&network.entry([root]).lower(Numerics::Exact));
     let fast = emitted(&network.entry([root]).lower(Numerics::Fast));
+    let portable = emitted(&network.entry([root]).lower(Numerics::Portable));
+    assert_eq!(portable, fast);
     assert_ne!(exact, fast);
     assert!(!exact.contains("fast("));
     let operations = [

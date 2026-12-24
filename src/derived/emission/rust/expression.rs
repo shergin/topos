@@ -8,18 +8,21 @@ pub(super) enum Unary {
     /// Negation.
     Neg,
     /// One transcendental of the map vocabulary, read exactly or as
-    /// the `Fast` posture reads it.
+    /// the `Portable` posture reads it.
     Map(MapOperation, Reading),
 }
 
 /// How emitted code computes a map: the plan's numerics posture, as
-/// the one place it reaches the text.
+/// the one place it reaches the text. There are two readings for
+/// three postures, because emitted code offers nothing to the
+/// backend chain: a `Fast` plan writes the portable reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reading {
     /// The element's exact method: the interpreter's bits.
     Exact,
     /// The element's `fast` reading, within the envelope of the exact
-    /// method.
+    /// method and the same in every build: what a `Portable` run
+    /// computes.
     Fast,
 }
 
@@ -32,7 +35,7 @@ impl Reading {
     /// [`fast`](crate::Elementary::fast) hook for every operation,
     /// not only the ones an element accelerates today: the hook
     /// answers exactly where it has no kernel, so the text stays the
-    /// `Fast` reading whatever kernels an element later grows.
+    /// portable reading whatever kernels an element later grows.
     pub(super) fn call(self, operation: MapOperation) -> String {
         match self {
             Reading::Fast => format!("fast(topos::MapOperation::{operation:?})"),

@@ -130,16 +130,23 @@ pub trait Elementary: Differentiable {
     /// positions where the left side won; ties answer one.
     fn step(&self, threshold: &Self) -> Self;
 
-    /// Returns `operation` applied to `self` as the `Fast` posture
-    /// reads it: within the documented envelope of the exact method,
-    /// by a kernel shaped to vectorize where the element has one.
+    /// Returns `operation` applied to `self` as the `Portable`
+    /// posture reads it: within the documented envelope of the exact
+    /// method, by a kernel shaped to vectorize where the element has
+    /// one.
     ///
     /// It is the per-element twin of [`map`](Elementary::map). `map`
     /// offers a whole buffer to the backend chain; this is what the
     /// chain's in-process member computes for each element, and what
     /// a function written by
-    /// [`Plan::emit_rust`](crate::Plan::emit_rust) from a `Fast` plan
-    /// calls inside its loops, where no buffer exists to offer.
+    /// [`Plan::emit_rust`](crate::Plan::emit_rust) from a `Portable`
+    /// plan calls inside its loops, where no buffer exists to offer.
+    ///
+    /// The reading must be a function of its argument alone: the
+    /// same bits in every build and on every machine. That is the
+    /// whole promise of the `Portable` posture, so an override may
+    /// approximate, and it may not consult a feature, a device, or a
+    /// size.
     ///
     /// The default answers the exact method for every operation,
     /// which is inside any envelope, so an element opts in by
@@ -166,7 +173,10 @@ pub trait Elementary: Differentiable {
     /// faithfully. Under [`Numerics::Exact`] only the bits of
     /// [`reference::multiply`](crate::reference::multiply) may be
     /// answered, so a kernel that reorders float math answers `None`
-    /// there.
+    /// there. Under [`Numerics::Portable`] a kernel may answer only
+    /// if its bits are the same in every build and on every machine,
+    /// which a hardware kernel cannot promise. Only
+    /// [`Numerics::Fast`] admits those.
     fn gemm(task: &GemmTask<'_, Self>, numerics: Numerics) -> Option<Vec<Self>>
     where
         Self: Sized,
@@ -184,7 +194,10 @@ pub trait Elementary: Differentiable {
     /// forward to the chain in `backend`. Answering `Some` asserts
     /// the task's operation applied to every element in order, at a
     /// fidelity that meets `numerics`: under [`Numerics::Exact`]
-    /// only the bits of the element's exact method.
+    /// only the bits of the element's exact method, and under
+    /// [`Numerics::Portable`] only the bits of its
+    /// [`fast`](Elementary::fast) reading, the same in every build
+    /// and on every machine.
     fn map(task: &MapTask<'_, Self>, numerics: Numerics) -> Option<Vec<Self>>
     where
         Self: Sized,
@@ -203,7 +216,9 @@ pub trait Elementary: Differentiable {
     /// the task's whole [`Normalized`] product at a fidelity that
     /// meets `numerics`: within the envelope under
     /// [`Numerics::Fast`], and under [`Numerics::Exact`] only the
-    /// bits of the recorded formula.
+    /// bits of the recorded formula. Under [`Numerics::Portable`] a
+    /// kernel may answer only if its bits are the same in every
+    /// build and on every machine.
     fn batch_norm(task: &BatchNormTask<'_, Self>, numerics: Numerics) -> Option<Normalized<Self>>
     where
         Self: Sized,

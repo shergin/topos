@@ -50,10 +50,10 @@ impl<E: Element> Case<E> {
         self.plan(Numerics::Exact)
     }
 
-    /// Lowers the case's entry under `Numerics::Fast`:
-    /// every map is the element's `fast` reading.
-    pub fn fast_plan(&self) -> Plan<E> {
-        self.plan(Numerics::Fast)
+    /// Lowers the case's entry under `Numerics::Portable`: every map
+    /// is the element's `fast` reading, in every build.
+    pub fn portable_plan(&self) -> Plan<E> {
+        self.plan(Numerics::Portable)
     }
 
     /// Returns the declared results in the order the emitted function

@@ -1,5 +1,5 @@
-//! The envelope kernels: `exp` and `tanh` for `f32` and `f64` as the
-//! `Fast` posture computes them.
+//! The portable kernels: `exp` and `tanh` for `f32` and `f64` as the
+//! `Portable` posture computes them.
 //!
 //! The reference transcendentals are scalar `libm` calls, a few
 //! nanoseconds each, which no compiler can vectorize: at the scale of
@@ -7,9 +7,12 @@
 //! kernels are written without branches, calls, or fused
 //! multiply-add, so a loop over them is one the auto-vectorizer may
 //! take on any target, including baseline x86-64. They do not answer
-//! the reference bits, which is why only the `Fast` posture reaches
-//! them: [`Elementary::fast`](super::Elementary::fast) is their one
-//! entry point.
+//! the reference bits, which is why the `Exact` posture never reaches
+//! them. They are also a function of their argument alone, built from
+//! arithmetic every target rounds the same way, which is what lets
+//! the `Portable` posture promise the same bits in every build and
+//! on every machine. [`Elementary::fast`](super::Elementary::fast) is
+//! their one entry point.
 //!
 //! Measured against the reference over every `f32` input, `exp_f32`
 //! differs by at most one unit in the last place and `tanh_f32` by at
