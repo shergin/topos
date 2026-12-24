@@ -5,14 +5,21 @@
 //! ~1.05 GiB against retain-all's ~379/1.35; the since-retired remat
 //! posture measured ~414/1.31).
 //!
-//! The model, seeds, and batch schedule are identical to `cifar10`,
-//! so the routes train bit-identically; what changes is where the
-//! gradients come from and what the plan retains:
+//! The model, seeds, and batch schedule are identical to `cifar10`;
+//! what changes is where the gradients come from and what the plan
+//! retains:
 //!
 //! - `engine`: `backward()` + `backward` (retain-all).
 //! - `recorded`: `differentiate` + one forward-only plan over
 //!   `[loss, gradients...]` + `recorded_gradients` — no backward
 //!   pass executes at all.
+//!
+//! Both routes run under `Numerics::Fast`, because this example
+//! measures speed and follows the trajectory of `cifar10`, which
+//! trains under `Fast` too. In short runs on synthetic images the two
+//! routes printed identical loss bits in every build tried (default,
+//! `accelerate`, and `simd`), but `Fast` does not promise that; only
+//! `Numerics::Exact` guarantees it.
 //!
 //! One route runs per process so an external monitor attributes the
 //! peak RSS cleanly; pick it with `TOPOS_ROUTE` and the step

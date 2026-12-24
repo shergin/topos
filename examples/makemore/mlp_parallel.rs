@@ -10,9 +10,11 @@
 //! parameter state combine with the `Parameters` algebra — summing
 //! slot-sized tables, never graph-sized buffers. Because `cross_entropy`
 //! normalizes each shard by its own mass, the average of equal-sized
-//! shard gradients equals the full-batch gradient exactly, and summing
-//! the shards in a fixed pairwise tree keeps the run deterministic
-//! regardless of thread scheduling.
+//! shard gradients equals the full-batch gradient in exact arithmetic.
+//! In floating point the shards add the same terms in a different
+//! order, so the two agree up to rounding. Summing the shards in a
+//! fixed pairwise tree keeps the run deterministic regardless of
+//! thread scheduling.
 //!
 //! Run with: `cargo run --release --example makemore_mlp_parallel`
 

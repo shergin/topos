@@ -225,7 +225,7 @@ fn recorded(
     let (tokens, targets, loss) = (tokens.symbol(), targets.symbol(), loss.symbol());
     let network = tape.into_network();
     let parameters = network.parameters();
-    let plan = network.entry(adjoints.roots()).lower(Numerics::Fast);
+    let plan = network.entry(adjoints.roots()).lower(Numerics::Exact);
     let run = plan.forward(
         &parameters,
         [(tokens, feeds.0.clone()), (targets, feeds.1.clone())],

@@ -161,7 +161,7 @@ fn main() -> ExitCode {
 
     banner("1. record the model and lower it to a plan");
     let model = record();
-    let plan = model.network.entry([model.score]).lower(Numerics::Fast);
+    let plan = model.network.entry([model.score]).lower(Numerics::Exact);
     println!("The network {SIZES:?} was recorded as a list of operations; lowering it");
     println!(
         "produced a plan: the schedule a run follows. The plan has {} nodes",
@@ -254,9 +254,9 @@ fn main() -> ExitCode {
         );
         println!("request {index}: score {score:>12.8}, identical bits to `Network::forward`");
     }
-    println!("\nThe function calls the interpreter's kernels in the same order. The default");
-    println!("posture approximates only `exp` and `tanh`, and this network has neither,");
-    println!("so the scores agree in every bit.");
+    println!("\nThe plan was lowered with `Numerics::Exact`, so the function written from it");
+    println!("computes the interpreter's bits. A `Numerics::Fast` plan would approximate only");
+    println!("`exp` and `tanh`, and this network has neither.");
 
     banner("6. time a call");
     let features = request(0);

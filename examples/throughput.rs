@@ -81,12 +81,14 @@ fn main() {
     );
 
     // Phase two: whole training steps — the honest Amdahl statement.
-    // Once the products are accelerated, the elementwise operations
-    // (2M scalar `tanh` calls above all) own the step time; that gap
-    // is the roadmap's next tier, not the backends'. The steps run
-    // through an engine-backward plan: `Network::forward` is the
-    // exact proving road and never engages a backend, so the plan
-    // tier is where a throughput measurement belongs.
+    // A step is six products and one `tanh` map, plus the elementwise
+    // arithmetic around them. No scalar `tanh` runs under `Fast`: the
+    // crate's vector kernel serves the map in the default build, and
+    // a backend may take it instead; the tally below names the server.
+    // The steps run through an engine-backward plan:
+    // `Network::forward` is the exact proving road and never engages
+    // a backend, so the plan tier is where a throughput measurement
+    // belongs.
     let plan = network.entry([loss]).backward().lower(Numerics::Fast);
     let warmup = 2;
     let steps = 8;

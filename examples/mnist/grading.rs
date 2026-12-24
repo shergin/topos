@@ -5,14 +5,21 @@
 //! ~89 ms/step, ~270 vs ~365 MiB peak RSS) and beat remat's own
 //! numbers (~98 ms/step, ~330 MiB) on both axes at once.
 //!
-//! The model, seeds, and batch schedule are identical to `mnist`, so
-//! the routes train bit-identically; what changes is where the
-//! gradients come from and what the plan retains:
+//! The model, seeds, and batch schedule are identical to `mnist`;
+//! what changes is where the gradients come from and what the plan
+//! retains:
 //!
 //! - `engine`: `backward()` + `backward` (retain-all).
 //! - `recorded`: `differentiate` + one forward-only plan over
 //!   `[loss, gradients...]` + `recorded_gradients` — no backward
 //!   pass executes at all.
+//!
+//! Both routes run under `Numerics::Fast`, because this example
+//! measures speed and follows the trajectory of `mnist`, which trains
+//! under `Fast` too. In short runs on synthetic images the two routes
+//! printed identical loss bits in every build tried (default,
+//! `accelerate`, and `simd`), but `Fast` does not promise that; only
+//! `Numerics::Exact` guarantees it.
 //!
 //! One route runs per process so an external monitor attributes the
 //! peak RSS cleanly; pick it with `TOPOS_ROUTE` and the step

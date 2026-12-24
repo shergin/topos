@@ -41,21 +41,21 @@ request 1: score  -0.36183423, identical bits to `Network::forward`
 request 2: score  -0.43557340, identical bits to `Network::forward`
 request 3: score  -0.28174549, identical bits to `Network::forward`
 
-The function calls the interpreter's kernels in the same order. The default
-posture approximates only `exp` and `tanh`, and this network has neither,
-so the scores agree in every bit.
+The plan was lowered with `Numerics::Exact`, so the function written from it
+computes the interpreter's bits. A `Numerics::Fast` plan would approximate only
+`exp` and `tanh`, and this network has neither.
 
 == 6. time a call ==
 
                       time per call       heap allocations
-`Plan::forward`             2.36 us                     32
-emitted `signal`             204 ns                      0
+`Plan::forward`             2.51 us                     32
+emitted `signal`             218 ns                      0
 
 Each figure is the median over 101 batches of the mean time of one
 call. `Plan::forward` is timed from an array of features to the score,
 including wrapping the array in a tensor.
 
-The emitted function is 11.6x faster here. Both compute the same bits;
+The emitted function is 11.5x faster here. Both compute the same bits;
 the difference is the work around the arithmetic. The interpreter walks
 its schedule and allocates a tensor for every value on each call. The
 emitted function has no schedule left to walk, keeps every value in a

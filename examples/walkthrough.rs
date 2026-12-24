@@ -20,8 +20,9 @@
 //!    to free, derived from the spec and holding no state.
 //! 4. StableHLO: the plan written out as text that an industrial
 //!    compiler such as XLA accepts.
-//! 5. The runs: the interpreter, whose bits define the answer, and
-//!    the compiled plan, which must reproduce them.
+//! 5. The runs: the interpreter, whose bits define the answer; an
+//!    `Exact` plan, which must reproduce them; and a `Fast` plan,
+//!    which may differ slightly.
 //!
 //! Nothing is rewritten between the readings; the spec never
 //! changes. A closing section walks its lines by hand, to show that
