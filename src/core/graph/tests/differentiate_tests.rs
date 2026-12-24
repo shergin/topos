@@ -444,7 +444,7 @@ fn a_composed_loss_closes_through_a_plan() {
     let loss = loss.symbol();
     let network = tape.into_network();
     let parameters = network.parameters();
-    let plan = network.compile(Entry::roots(adjoints.roots()), Numerics::Fast);
+    let plan = network.compile(Entry::roots(adjoints.roots()), Numerics::Exact);
     let planned = plan.forward(&parameters, []);
     let engine = network.forward(&parameters, []).backward(loss);
     for &(target, gradient) in adjoints.pairs() {

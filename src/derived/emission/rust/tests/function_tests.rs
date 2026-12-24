@@ -612,7 +612,7 @@ fn the_postures_differ_exactly_in_their_map_calls() {
 }
 
 #[test]
-fn a_default_plan_calls_the_fast_reading_inside_its_one_loop() {
+fn a_fast_plan_calls_the_fast_reading_inside_its_one_loop() {
     let tape: Tape<f64> = Tape::new();
     let x = tape.input(Tensor::new([2, 3], [0.0; 6]));
     let y = tape.input(Tensor::new([2, 3], [0.0; 6]));

@@ -30,7 +30,7 @@ fn small_case() -> Case {
     let x_value = tape.input(x.clone());
     let loss = x_value.matmul(weights_value).relu().sum().symbol();
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots([loss]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([loss]), Numerics::Exact);
     let run = plan.forward(&network.parameters(), []);
     Case {
         name: "small",
@@ -64,7 +64,7 @@ fn sinusoid_case() -> Case {
     let mut readable: Vec<_> = adjoints.roots().collect();
     readable.sort_by_key(|&symbol: &crate::Symbol| symbol.id.index());
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots(readable.clone()), Numerics::Fast);
+    let plan = network.compile(Entry::roots(readable.clone()), Numerics::Exact);
     let run = plan.forward(&network.parameters(), []);
     Case {
         name: "sinusoid",
@@ -101,7 +101,7 @@ fn softplus_case() -> Case {
     let mut readable: Vec<_> = adjoints.roots().collect();
     readable.sort_by_key(|&symbol: &crate::Symbol| symbol.id.index());
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots(readable.clone()), Numerics::Fast);
+    let plan = network.compile(Entry::roots(readable.clone()), Numerics::Exact);
     let run = plan.forward(&network.parameters(), []);
     Case {
         name: "softplus",
@@ -138,7 +138,7 @@ fn gelu_case() -> Case {
     let mut readable: Vec<_> = adjoints.roots().collect();
     readable.sort_by_key(|&symbol: &crate::Symbol| symbol.id.index());
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots(readable.clone()), Numerics::Fast);
+    let plan = network.compile(Entry::roots(readable.clone()), Numerics::Exact);
     let run = plan.forward(&network.parameters(), []);
     Case {
         name: "gelu",
@@ -179,7 +179,7 @@ fn attention_case() -> Case {
         .collect();
     let output = concat(&heads, 1).symbol();
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots([output]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([output]), Numerics::Exact);
     let run = plan.forward(&network.parameters(), []);
     // The one-hot selection crosses the boundary as its dense matrix.
     let dense_tokens = Tensor::new(Shape::new([2, 3]), tokens.to_vec());
@@ -208,7 +208,7 @@ fn cross_entropy_case() -> Case {
     let targets_value = tape.input(targets.clone());
     let loss = cross_entropy(logits_value, targets_value).symbol();
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots([loss]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([loss]), Numerics::Exact);
     let run = plan.forward(&network.parameters(), []);
     // The one-hot selection crosses the boundary as its dense matrix.
     let dense_targets = Tensor::new(Shape::new([2, 3]), targets.to_vec());
@@ -255,7 +255,7 @@ fn gradient_case() -> Case {
     let mut readable: Vec<_> = adjoints.roots().collect();
     readable.sort_by_key(|&symbol: &crate::Symbol| symbol.id.index());
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots(readable.clone()), Numerics::Fast);
+    let plan = network.compile(Entry::roots(readable.clone()), Numerics::Exact);
     let run = plan.forward(&network.parameters(), []);
     let dense_tokens = Tensor::new(Shape::new([3, 3]), tokens.to_vec());
     Case {
@@ -303,7 +303,7 @@ fn batched_case() -> Case {
     let mut readable: Vec<_> = adjoints.roots().collect();
     readable.sort_by_key(|&symbol: &crate::Symbol| symbol.id.index());
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots(readable.clone()), Numerics::Fast);
+    let plan = network.compile(Entry::roots(readable.clone()), Numerics::Exact);
     let run = plan.forward(&network.parameters(), []);
     Case {
         name: "batched",
@@ -332,7 +332,7 @@ fn unfold_case() -> Case {
     let x_value = tape.parameter(x.clone());
     let windows = x_value.unfold(0, 3, 2, 1).symbol();
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots([windows]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([windows]), Numerics::Exact);
     let run = plan.forward(&network.parameters(), []);
     Case {
         name: "unfold",
@@ -417,7 +417,7 @@ fn convolution_case() -> Case {
     let bias_value = tape.parameter(bias.clone());
     let convolved = conv2d(image_value, weights_value, bias_value, 2, 1).symbol();
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots([convolved]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([convolved]), Numerics::Exact);
     assert_eq!(plan.home().groups(), 1, "the forward plan fuses");
     let run = plan.forward(&network.parameters(), []);
     Case {
@@ -468,7 +468,7 @@ fn probe_case() -> Case {
         .log_softmax(1)
         .symbol();
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots([scores]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([scores]), Numerics::Exact);
     assert_eq!(plan.home().groups(), 2, "the conv chain and the pool fuse");
     let run = plan.forward(&network.parameters(), []);
     Case {
@@ -505,7 +505,7 @@ fn pool_case() -> Case {
     let image_value = tape.parameter(image.clone());
     let pooled = max_pool(image_value, 2, 2).symbol();
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots([pooled]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([pooled]), Numerics::Exact);
     let run = plan.forward(&network.parameters(), []);
     Case {
         name: "pool",
@@ -596,7 +596,7 @@ fn batch_norm_training_case() -> Case {
     let network = tape.into_network();
     let plan = network.compile(
         Entry::roots([output]).observe([mean, variance]),
-        Numerics::Fast,
+        Numerics::Exact,
     );
     let run = plan.forward(&network.parameters(), []);
     Case {
@@ -657,7 +657,7 @@ fn batch_norm_inference_case() -> Case {
         .express_with(input_value, mean_value, variance_value)
         .symbol();
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots([output]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([output]), Numerics::Exact);
     let run = plan.forward(&network.parameters(), []);
     Case {
         name: "batch-norm-inference",
@@ -819,7 +819,7 @@ fn bf16_case() -> Case {
     let x_value = tape.input(x.clone());
     let loss = x_value.matmul(weights_value).relu().sum().symbol();
     let network = tape.into_network();
-    let plan = network.compile(Entry::roots([loss]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([loss]), Numerics::Exact);
     let run = plan.forward(&network.parameters(), []);
     let expected: Vec<f32> = run.of(loss).iter().map(Bf16::to_f32).collect();
     Case {

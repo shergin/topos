@@ -14,7 +14,7 @@ fn plan_forward_matches_the_interpreter_bitwise() {
     let network = tape.into_network();
     let parameters = network.parameters();
 
-    let plan = network.compile(Entry::roots([target]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([target]), Numerics::Exact);
     let planned = plan.forward(&parameters, std::iter::empty());
     let interpreted = network.forward(&parameters, []);
 
@@ -89,7 +89,7 @@ fn training_plans_differentiate_like_the_interpreter() {
     let network = tape.into_network();
     let parameters = network.parameters();
 
-    let plan = network.compile(Entry::roots([loss]).backward(), Numerics::Fast);
+    let plan = network.compile(Entry::roots([loss]).backward(), Numerics::Exact);
     let planned = plan.forward(&parameters, std::iter::empty());
     let interpreted = network.forward(&parameters, []);
 
@@ -115,7 +115,7 @@ fn one_plan_serves_every_training_step() {
     let w = w.symbol();
     let network = tape.into_network();
 
-    let plan = network.compile(Entry::roots([loss]).backward(), Numerics::Fast);
+    let plan = network.compile(Entry::roots([loss]).backward(), Numerics::Exact);
     let mut parameters = network.parameters();
     for _ in 0..5 {
         let planned = plan.forward(&parameters, std::iter::empty());
@@ -142,7 +142,7 @@ fn liveness_frees_only_after_the_last_consumer() {
     let network = tape.into_network();
     let parameters = network.parameters();
 
-    let plan = network.compile(Entry::roots([late]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([late]), Numerics::Exact);
     let planned = plan.forward(&parameters, std::iter::empty());
     let interpreted = network.forward(&parameters, []);
     assert_eq!(planned.of(late).to_vec(), interpreted.of(late).to_vec());
@@ -267,7 +267,7 @@ fn training_liveness_matches_the_interpreter_on_a_convnet() {
     let network = tape.into_network();
     let parameters = network.parameters();
 
-    let plan = network.compile(Entry::roots([loss]).backward(), Numerics::Fast);
+    let plan = network.compile(Entry::roots([loss]).backward(), Numerics::Exact);
     // The release analysis must license releases here: the conv view
     // chains and output permutes are all shape-only. Engine runs hold
     // everything (the graded posture), so the licensed set is the
@@ -314,7 +314,7 @@ fn training_liveness_matches_the_interpreter_on_every_value_reader() {
     let network = tape.into_network();
     let parameters = network.parameters();
 
-    let plan = network.compile(Entry::roots([loss]).backward(), Numerics::Fast);
+    let plan = network.compile(Entry::roots([loss]).backward(), Numerics::Exact);
     let planned = plan.forward(&parameters, no_feeds());
     let interpreted = network.forward(&parameters, []);
 
@@ -341,7 +341,7 @@ fn training_liveness_retains_the_gather_selection() {
     let network = tape.into_network();
     let parameters = network.parameters();
 
-    let plan = network.compile(Entry::roots([loss]).backward(), Numerics::Fast);
+    let plan = network.compile(Entry::roots([loss]).backward(), Numerics::Exact);
     let planned = plan.forward(&parameters, std::iter::empty());
     let interpreted = network.forward(&parameters, []);
 
@@ -372,7 +372,7 @@ fn forward_only_plans_fuse_and_agree() {
     let network = tape.into_network();
     let parameters = network.parameters();
 
-    let plan = network.compile(Entry::roots([output]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([output]), Numerics::Exact);
     assert!(plan.describe().contains("fused 2 groups"));
 
     let planned = plan.forward(&parameters, std::iter::empty());
@@ -475,7 +475,7 @@ fn kept_interiors_bar_fusion() {
     let engine = network.compile(Entry::roots([loss]).backward(), Numerics::Fast);
     assert!(!engine.describe().contains("fused"));
 
-    let barred = network.compile(Entry::roots([loss]).observe([patches]), Numerics::Fast);
+    let barred = network.compile(Entry::roots([loss]).observe([patches]), Numerics::Exact);
     assert!(!barred.describe().contains("window-gemm"));
     let run = barred.forward(&parameters, std::iter::empty());
     assert_eq!(
@@ -503,7 +503,7 @@ fn batched_products_do_not_fuse() {
     let network = tape.into_network();
     let parameters = network.parameters();
 
-    let plan = network.compile(Entry::roots([loss]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([loss]), Numerics::Exact);
     assert!(!plan.describe().contains("window-gemm"));
     let planned = plan.forward(&parameters, std::iter::empty());
     assert_eq!(
@@ -531,7 +531,7 @@ fn shared_windows_bar_fusion() {
     let network = tape.into_network();
     let parameters = network.parameters();
 
-    let plan = network.compile(Entry::roots([loss]), Numerics::Fast);
+    let plan = network.compile(Entry::roots([loss]), Numerics::Exact);
     assert!(!plan.describe().contains("window-gemm"));
 
     let planned = plan.forward(&parameters, std::iter::empty());
@@ -903,12 +903,12 @@ fn decode_carry_matches_the_full_context_plan_bitwise() {
 
     let network = tape.into_network();
     let parameters = network.parameters();
-    let full_plan = network.compile(Entry::roots([full_out]), Numerics::Fast);
+    let full_plan = network.compile(Entry::roots([full_out]), Numerics::Exact);
     let outputs: Vec<Symbol> = updated
         .iter()
         .flat_map(|&(keys, values)| [keys, values])
         .collect();
-    let decode_plan = network.compile(Entry::roots([row_out]).observe(outputs), Numerics::Fast);
+    let decode_plan = network.compile(Entry::roots([row_out]).observe(outputs), Numerics::Exact);
 
     let rows: Vec<Vec<f32>> = (0..CAPACITY).map(|at| seeded(90 + at, EMBED)).collect();
     let garbage = vec![7.5_f32; EMBED];
