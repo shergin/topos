@@ -97,19 +97,20 @@ impl Step {
         self.network.entry([self.entry]).lower(Numerics::Portable)
     }
 
-    /// Returns the plan of block `layer`.
+    /// Returns the plan of block `layer` under `numerics`.
     ///
     /// Every layer's plan has the same structure and so the same
     /// fingerprint: one emitted function serves them all, each with
-    /// its own packed weights.
-    pub fn layer_plan(&self, layer: usize) -> Plan<f32> {
-        self.network
-            .entry(self.layers[layer])
-            .lower(Numerics::Portable)
+    /// its own packed weights. The posture is no part of a
+    /// fingerprint either, so the same weights serve the functions
+    /// written under every posture.
+    pub fn layer_plan(&self, layer: usize, numerics: Numerics) -> Plan<f32> {
+        self.network.entry(self.layers[layer]).lower(numerics)
     }
 
-    /// Returns the plan of the way out: the final norm and the head.
-    pub fn logits_plan(&self) -> Plan<f32> {
-        self.network.entry([self.logits]).lower(Numerics::Portable)
+    /// Returns the plan of the way out: the final norm and the head,
+    /// under `numerics`.
+    pub fn logits_plan(&self, numerics: Numerics) -> Plan<f32> {
+        self.network.entry([self.logits]).lower(numerics)
     }
 }

@@ -7,15 +7,17 @@
 //! way in, one for a transformer block, one for the logits. The twelve
 //! blocks differ in their weights and not in their structure, so the
 //! block function is called twelve times with twelve packed
-//! `Sources`. Three engines then generate from the same prompt, one
-//! after another:
+//! `Sources`. Four engines then generate from the same prompt,
+//! taking turns token by token so that a change in the machine's load
+//! falls on all of them: the emitted functions and the interpreted plan, each
+//! under two postures.
 //!
-//! - `emitted`: the compiled functions.
-//! - `portable`: the whole step under the same posture, interpreted.
-//!   It must produce the same logits bit for bit, which is asserted.
-//! - `fast`: the interpreted plan allowed to use the backends compiled
-//!   in (`--features accelerate` or `simd`). In a build without them
-//!   it computes what `portable` does.
+//! - `Portable` computes the same bits in every build. The emitted
+//!   functions and the plan must produce the same logits bit for bit,
+//!   which is asserted.
+//! - `Fast` may use the backends compiled in (`--features accelerate`
+//!   or `simd`). In a build without them it computes what `Portable`
+//!   does.
 //!
 //! A step's time covers the model and the handover of the key and
 //! value caches, and leaves sampling and printing out.
@@ -32,7 +34,9 @@ mod decode;
 mod emitted {
     topos::include_emitted!("enter");
     topos::include_emitted!("block");
+    topos::include_emitted!("block_fast");
     topos::include_emitted!("logits");
+    topos::include_emitted!("logits_fast");
 }
 #[allow(dead_code)]
 #[path = "../../gpt2/model.rs"]
@@ -84,6 +88,7 @@ struct Layer {
 
 /// The functions compiled into this program.
 struct Emitted<'model> {
+    numerics: Numerics,
     entry: Sources<f32>,
     layers: Vec<Layer>,
     logits: Sources<f32>,
@@ -91,17 +96,23 @@ struct Emitted<'model> {
 }
 
 impl<'model> Emitted<'model> {
-    fn new(step: &Step, parameters: &Parameters<f32>, table: &'model [f32]) -> Self {
+    fn new(
+        step: &Step,
+        numerics: Numerics,
+        parameters: &Parameters<f32>,
+        table: &'model [f32],
+    ) -> Self {
         let layers = (0..step.gpt2.layers())
             .map(|layer| Layer {
-                sources: step.layer_plan(layer).sources(parameters),
+                sources: step.layer_plan(layer, numerics).sources(parameters),
                 outputs: Box::new(([0.0; EMBED_DIM], [0.0; CACHE_LEN], [0.0; CACHE_LEN])),
             })
             .collect();
         Self {
+            numerics,
             entry: step.entry_plan().sources(parameters),
             layers,
-            logits: step.logits_plan().sources(parameters),
+            logits: step.logits_plan(numerics).sources(parameters),
             table,
         }
     }
@@ -116,10 +127,17 @@ impl Engine for Emitted<'_> {
         let mut stream = emitted::enter(&self.entry, row, &[at]);
         for layer in &mut self.layers {
             let (_, keys, values) = &*layer.outputs;
-            *layer.outputs = emitted::block(&layer.sources, &[at], &mask, &stream, keys, values);
+            let sources = &layer.sources;
+            *layer.outputs = match self.numerics {
+                Numerics::Fast => emitted::block_fast(sources, &[at], &mask, &stream, keys, values),
+                _ => emitted::block(sources, &[at], &mask, &stream, keys, values),
+            };
             stream = layer.outputs.0;
         }
-        emitted::logits(&self.logits, &stream).to_vec()
+        match self.numerics {
+            Numerics::Fast => emitted::logits_fast(&self.logits, &stream).to_vec(),
+            _ => emitted::logits(&self.logits, &stream).to_vec(),
+        }
     }
 }
 
@@ -202,43 +220,59 @@ struct Outcome {
 }
 
 impl Outcome {
-    /// Returns the mean generation speed, in tokens per second.
+    /// Returns the generation speed at the median step, in tokens per
+    /// second.
     fn speed(&self) -> f64 {
-        self.times.len() as f64 / self.times.iter().sum::<Duration>().as_secs_f64()
+        1e3 / self.quantile(0.5)
     }
 
-    /// Returns the median time of one step, in milliseconds.
-    fn median(&self) -> f64 {
+    /// Returns the time of the step at `fraction` of the way from the
+    /// fastest to the slowest, in milliseconds.
+    fn quantile(&self, fraction: f64) -> f64 {
         let mut times = self.times.clone();
         times.sort();
-        times[times.len() / 2].as_secs_f64() * 1e3
+        let last = (times.len() - 1) as f64;
+        times[(last * fraction) as usize].as_secs_f64() * 1e3
     }
 }
 
-/// Feeds `prompt` token by token, then generates `count` tokens, always
-/// taking the likeliest one, so that engines are compared on the model
-/// and not on a sampler.
-fn generate(engine: &mut impl Engine, prompt: &[usize], count: usize) -> Outcome {
-    let mut outcome = Outcome {
+/// Generates `count` tokens after `prompt` on every engine, the engines
+/// taking turns step by step.
+///
+/// Each always takes its likeliest token, so that engines are compared
+/// on the model and not on a sampler.
+fn generate<const COUNT: usize>(
+    engines: &mut [&mut dyn Engine; COUNT],
+    prompt: &[usize],
+    count: usize,
+) -> [Outcome; COUNT] {
+    let mut outcomes = std::array::from_fn(|_| Outcome {
         logits: Vec::new(),
         tokens: Vec::new(),
         times: Vec::new(),
-    };
-    for (at, &token) in prompt.iter().enumerate() {
-        outcome.logits.push(engine.step(token, at));
+    });
+    for at in 0..prompt.len() + count {
+        for (engine, outcome) in engines.iter_mut().zip(&mut outcomes) {
+            let Some(&token) = prompt.get(at) else {
+                let token = likeliest(outcome.logits.last().expect("the prompt is not empty"));
+                outcome.tokens.push(token);
+                let started = Instant::now();
+                let logits = engine.step(token, at);
+                outcome.times.push(started.elapsed());
+                outcome.logits.push(logits);
+                continue;
+            };
+            outcome.logits.push(engine.step(token, at));
+        }
     }
-    for index in 0..count {
-        let logits = outcome.logits.last().expect("the prompt is not empty");
-        let token = (0..VOCABULARY_LEN)
-            .max_by(|&left, &right| logits[left].total_cmp(&logits[right]))
-            .expect("the vocabulary is not empty");
-        outcome.tokens.push(token);
-        let started = Instant::now();
-        let logits = engine.step(token, prompt.len() + index);
-        outcome.times.push(started.elapsed());
-        outcome.logits.push(logits);
-    }
-    outcome
+    outcomes
+}
+
+/// Returns the token with the largest logit.
+fn likeliest(logits: &[f32]) -> usize {
+    (0..VOCABULARY_LEN)
+        .max_by(|&left, &right| logits[left].total_cmp(&logits[right]))
+        .expect("the vocabulary is not empty")
 }
 
 /// Returns whether two runs hold the same logits, bit for bit.
@@ -268,41 +302,43 @@ fn run(text: &str, count: usize) {
     let parameters = load(&step.network.parameters(), &step.gpt2, &Weights::load());
     let table = parameters.of(step.gpt2.embeddings()).to_vec();
 
-    let emitted = generate(
-        &mut Emitted::new(&step, &parameters, &table),
+    let emitted = |numerics| Emitted::new(&step, numerics, &parameters, &table);
+    let interpreted = |numerics| Interpreted::new(&step, numerics, &parameters, &table);
+    let outcomes = generate(
+        &mut [
+            &mut interpreted(Numerics::Portable),
+            &mut emitted(Numerics::Portable),
+            &mut interpreted(Numerics::Fast),
+            &mut emitted(Numerics::Fast),
+        ],
         &prompt,
         count,
     );
-    let interpreted = |numerics| {
-        let mut engine = Interpreted::new(&step, numerics, &parameters, &table);
-        generate(&mut engine, &prompt, count)
-    };
-    let portable = interpreted(Numerics::Portable);
-    let fast = interpreted(Numerics::Fast);
+    let names = [
+        "Portable, interpreted",
+        "Portable, emitted",
+        "Fast, interpreted",
+        "Fast, emitted",
+    ];
 
-    println!("{text}{}\n", tokenizer.decode(&emitted.tokens));
+    let reference = &outcomes[0];
+    println!("{text}{}\n", tokenizer.decode(&reference.tokens));
     assert!(
-        same_bits(&emitted, &portable),
+        same_bits(&outcomes[1], reference),
         "the emitted functions and the interpreted plan disagree"
     );
-    println!("emitted and portable logits: identical bits at every step");
     println!(
-        "fast chose the same tokens: {}\n",
-        fast.tokens == emitted.tokens
+        "{:<22} {:>9} {:>10} {:>8} {:>12} {:>10}",
+        "engine", "tokens/s", "median ms", "best ms", "same tokens", "same bits"
     );
-    println!(
-        "{:<10} {:>10} {:>16}",
-        "engine", "tokens/s", "median ms/token"
-    );
-    for (name, outcome) in [
-        ("emitted", &emitted),
-        ("portable", &portable),
-        ("fast", &fast),
-    ] {
+    for (name, outcome) in names.iter().zip(&outcomes) {
         println!(
-            "{name:<10} {:>10.1} {:>16.1}",
+            "{name:<22} {:>9.1} {:>10.1} {:>8.1} {:>12} {:>10}",
             outcome.speed(),
-            outcome.median()
+            outcome.quantile(0.5),
+            outcome.quantile(0.0),
+            outcome.tokens == reference.tokens,
+            same_bits(outcome, reference),
         );
     }
 }

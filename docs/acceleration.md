@@ -397,9 +397,14 @@ Emitted from an `Exact` plan, it returns the bits of
 `Portable` plan, it writes every `exp` and `tanh` with the vector
 kernels, inside its own loops; it then equals that plan's run bit
 for bit, in every build, and a model with no `exp` or `tanh` (the
-ReLU networks above) still gets the interpreter's bits. There is
-no third kind: emitted code never calls a hardware backend, so a
-`Fast` plan writes the same function as a `Portable` one.
+ReLU networks above) still gets the interpreter's bits. Emitted
+from a `Fast` plan, it computes maps as `Portable` does and offers
+every matrix product to the backends the build compiled in, before
+the crate's own kernel. Its bits then depend on the build and the
+machine, and a product a backend serves allocates its answer. The
+backends decline small products, so a small network gains nothing
+from `Fast`, and in a build without them the function computes the
+`Portable` bits.
 
 If a model with `tanh` or `exp` must replay exactly what it
 served, lower it under `Portable`. That is the posture that gives
@@ -428,17 +433,20 @@ GPT-2 (124M) into the program: its twelve blocks have one structure,
 hence one fingerprint, so one emitted `block` function serves all
 twelve, each with its own `Sources`. The crate builds in seconds; the
 whole step written as a single function was still compiling after four
-minutes. Generating 60 tokens on the same M1 Pro, `f32`, decode step
+minutes. Generating 50 tokens on the same M1 Pro, `f32`, decode step
 only:
 
 | engine | tokens/s |
 |---|---|
-| `Plan::forward`, `Portable` | 25 |
-| emitted functions, the same bits | 32 |
-| `Plan::forward`, `Fast` with `accelerate` | 60 |
+| `Plan::forward`, `Portable` | 24 |
+| emitted functions, `Portable`, the same bits | 31 |
+| `Plan::forward`, `Fast` with `accelerate` | 55 |
+| emitted functions, `Fast` with `accelerate` | 50 |
 
-At this size the matrix products decide, so a backend wins: emitted
-code never calls one.
+At this size the matrix products decide, so a backend wins, and
+once it serves them the emitted functions have no lead left: about a
+fifth of their time goes to copying the key and value caches, which
+every block takes and returns whole.
 
 Limits today:
 
