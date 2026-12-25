@@ -966,3 +966,57 @@ fn a_short_map_answer_panics_at_the_seam() {
     let tensor = Tensor::new([4], vec![LyingProbe(1.0); 4]);
     tensor.exp();
 }
+
+#[test]
+fn an_offered_task_is_served_by_the_element_hook() {
+    let elements = [Probe(1.0), Probe(2.0), Probe(3.0), Probe(4.0)];
+    let task = GemmTask::new(&elements, [2, 1], &elements, [2, 1], 2, 2, 2);
+    let mut product = vec![Probe(0.0); 4];
+    assert!(task.offer(Numerics::Fast, &mut product));
+    assert_eq!(product, vec![Probe(42.0); 4]);
+}
+
+#[test]
+fn a_declined_offer_leaves_the_buffer_alone() {
+    // Below every backend's threshold, so each build declines it.
+    let elements = [1.0_f32, 2.0, 3.0, 4.0];
+    let task = GemmTask::new(&elements, [2, 1], &elements, [2, 1], 2, 2, 2);
+    for numerics in [Numerics::Exact, Numerics::Portable, Numerics::Fast] {
+        let mut product = [7.0; 4];
+        assert!(!task.offer(numerics, &mut product));
+        assert_eq!(product, [7.0; 4]);
+    }
+}
+
+#[test]
+fn only_a_fast_offer_reaches_a_backend_and_it_stays_near_the_reference() {
+    // Above every CPU backend's threshold.
+    let (m, k, n) = (3, 64, 200);
+    let ramp =
+        |len: usize| -> Vec<f32> { (0..len).map(|at| (at % 17) as f32 / 8.0 - 1.0).collect() };
+    let (left, right) = (ramp(m * k), ramp(k * n));
+    let task = GemmTask::new(&left, [k, 1], &right, [n, 1], m, k, n);
+    let mut product = vec![0.0; m * n];
+    assert!(!task.offer(Numerics::Portable, &mut product));
+    if task.offer(Numerics::Fast, &mut product) {
+        for (served, reference) in product.iter().zip(multiply(&task)) {
+            assert!((served - reference).abs() < 1e-4, "{served} {reference}");
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "`Elementary::gemm` contract")]
+fn a_short_answer_panics_in_an_offer() {
+    let elements = [LyingProbe(1.0), LyingProbe(1.0)];
+    let task = GemmTask::new(&elements, [2, 1], &elements, [1, 1], 1, 2, 1);
+    let _ = task.offer(Numerics::Fast, &mut [LyingProbe(0.0)]);
+}
+
+#[test]
+#[should_panic(expected = "the product buffer must hold")]
+fn a_served_offer_rejects_a_short_buffer() {
+    let elements = [Probe(1.0), Probe(1.0)];
+    let task = GemmTask::new(&elements, [1, 1], &elements, [1, 1], 2, 1, 2);
+    let _ = task.offer(Numerics::Fast, &mut vec![Probe(0.0); 3]);
+}

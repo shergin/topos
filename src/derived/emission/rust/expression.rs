@@ -12,10 +12,9 @@ pub(super) enum Unary {
     Map(MapOperation, Reading),
 }
 
-/// How emitted code computes a map: the plan's numerics posture, as
-/// the one place it reaches the text. There are two readings for
-/// three postures, because emitted code offers nothing to the
-/// backend chain: a `Fast` plan writes the portable reading.
+/// How emitted code computes a map. There are two readings for three
+/// postures, because a map inside a loop has no buffer to offer to the
+/// backend chain: a `Fast` plan reads its maps as a `Portable` one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reading {
     /// The element's exact method: the interpreter's bits.
@@ -27,16 +26,6 @@ pub(super) enum Reading {
 }
 
 impl Reading {
-    /// Returns the name of the posture whose runs this reading
-    /// computes, as the emitted function states it beside the plan's
-    /// fingerprint.
-    pub(super) fn posture(self) -> &'static str {
-        match self {
-            Reading::Exact => "Exact",
-            Reading::Fast => "Portable",
-        }
-    }
-
     /// Renders the method call that applies `operation`, without its
     /// receiver.
     ///

@@ -37,7 +37,10 @@ struct Emitter {
     /// Whether some statement written so far reads the packed index
     /// block.
     reads_indices: bool,
-    /// How the function computes its maps: the plan's posture.
+    /// The plan's posture, which decides whether products are offered
+    /// to the backend chain.
+    numerics: Numerics,
+    /// How the function computes its maps under that posture.
     reading: Reading,
     /// Per plan index, whether the node may stay an unevaluated
     /// expression: exactly one consumer reads it, that consumer can
@@ -172,6 +175,11 @@ impl Emitter {
     /// matrix starts, so the loop nest hands the kernel three slices
     /// and the matrix strides, and a strided operand is passed as it
     /// stands.
+    ///
+    /// Under `Fast` the call offers the product to the backend chain
+    /// before the reference kernel; under the other postures the text
+    /// names the reference kernel itself, so no build can change what
+    /// the function computes.
     fn multiply(&mut self, index: usize, left: &View, right: &View, shape: &Shape) -> View {
         let rank = shape.rank();
         let corner =
@@ -204,14 +212,37 @@ impl Emitter {
             &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
         );
         let depth = self.open(0, &batch);
-        self.line(depth, "topos::reference::multiply_into(");
-        self.line(depth + 1, "&topos::GemmTask::new(");
-        self.line(depth + 2, &operand(left));
-        self.line(depth + 2, &operand(right));
-        self.line(depth + 2, &format!("{rows}, {inner}, {columns},"));
-        self.line(depth + 1, "),");
-        self.line(depth + 1, &product);
-        self.line(depth, ");");
+        if self.numerics == Numerics::Fast {
+            // The task is built once for the offer and again for the
+            // kernel. A task lent to the opaque hook costs the kernel
+            // what the compiler knows about its shapes: sharing one
+            // measured a third slower on a declined product with a
+            // transposed right operand.
+            let product = product.trim_end_matches(',');
+            self.line(depth, "let task = || topos::GemmTask::new(");
+            self.line(depth + 1, &operand(left));
+            self.line(depth + 1, &operand(right));
+            self.line(depth + 1, &format!("{rows}, {inner}, {columns},"));
+            self.line(depth, ");");
+            self.line(
+                depth,
+                &format!("if !task().offer(topos::Numerics::Fast, {product}) {{"),
+            );
+            self.line(
+                depth + 1,
+                &format!("topos::reference::multiply_into(&task(), {product});"),
+            );
+            self.line(depth, "}");
+        } else {
+            self.line(depth, "topos::reference::multiply_into(");
+            self.line(depth + 1, "&topos::GemmTask::new(");
+            self.line(depth + 2, &operand(left));
+            self.line(depth + 2, &operand(right));
+            self.line(depth + 2, &format!("{rows}, {inner}, {columns},"));
+            self.line(depth + 1, "),");
+            self.line(depth + 1, &product);
+            self.line(depth, ");");
+        }
         self.close(0, depth);
         output
     }
@@ -820,7 +851,9 @@ impl<E: Element> Plan<E> {
     /// - A matrix product is one call of
     ///   [`reference::multiply_into`](crate::reference::multiply_into),
     ///   the interpreter's own kernel, over the operands' strides; a
-    ///   batched product is that call once per batch position.
+    ///   batched product is that call once per batch position. From a
+    ///   `Fast` plan the product is first offered to the compiled
+    ///   backends with [`GemmTask::offer`](crate::GemmTask::offer).
     /// - A sum folds its terms in the interpreter's order, with one
     ///   accumulator per output element, and computes elementwise
     ///   operands in passing. The fused log-sum-exp and log-softmax
@@ -832,9 +865,8 @@ impl<E: Element> Plan<E> {
     ///   scatter adds rows into one accumulator per output element in
     ///   selection order.
     ///
-    /// Nothing reorders a sum, so what the function computes follows
-    /// from the plan's numerics posture alone, and only its maps can
-    /// tell the readings apart. From an
+    /// What the function computes follows from the plan's numerics
+    /// posture. From an
     /// [`Exact`](crate::Numerics::Exact) plan every map is the
     /// element's exact method and the function computes the bits of
     /// [`Network::forward`](crate::Network::forward). From a
@@ -846,17 +878,21 @@ impl<E: Element> Plan<E> {
     /// build. A function with no `exp` or `tanh` still computes the
     /// interpreter's bits.
     ///
-    /// Emitted code offers no work to the backend chain under any
-    /// posture, so there are two readings and not three: a
-    /// [`Fast`](crate::Numerics::Fast) plan writes the same function
-    /// as a `Portable` one. An emitted function never depends on the
-    /// compiled features or the machine.
+    /// From a [`Fast`](crate::Numerics::Fast) plan the maps are the
+    /// `Portable` ones and every matrix product is offered to the
+    /// backend chain, so a large product runs on whatever backend the
+    /// build compiled in. The bits then depend on the features and the
+    /// machine, as those of a `Fast` run do, and a product a backend
+    /// serves allocates. In a build without backend features the
+    /// function computes the `Portable` bits. The maps are never
+    /// offered, so with a backend that serves maps the function and a
+    /// `Fast` run of the plan can differ in the last bits.
     ///
     /// The function states the plan's [`Fingerprint`](crate::Fingerprint)
     /// and reads its sources through [`Sources::of`](crate::Sources::of),
     /// so sources packed from a plan of another structure are refused
     /// rather than misread. Its first line also names the posture it
-    /// computes under, `Exact` or `Portable`: the fingerprint is
+    /// computes under: the fingerprint is
     /// structural, so the two together say what the function
     /// computes. The output is the item alone, with paths
     /// spelled from `topos::`, so it can be written to a file of its
@@ -930,9 +966,10 @@ impl<E: Element> Plan<E> {
             values: vec![None; self.len()],
             selections: vec![None; self.len()],
             reads_indices: false,
-            // Emitted code offers no work to the backend chain, so a
-            // `Fast` plan has nothing beyond the portable reading to
-            // write.
+            numerics: self.numerics(),
+            // A map is computed inside a loop, with no buffer to offer
+            // to the backend chain, so `Fast` reads maps as `Portable`
+            // does.
             reading: match self.numerics() {
                 Numerics::Exact => Reading::Exact,
                 Numerics::Portable | Numerics::Fast => Reading::Fast,
@@ -1239,9 +1276,9 @@ impl<E: Element> Plan<E> {
             text.push('\n');
         };
         put(&format!(
-            "/// Computes the plan `{fingerprint}` under `Numerics::{}`, as written by \
+            "/// Computes the plan `{fingerprint}` under `Numerics::{:?}`, as written by \
              `Plan::emit_rust`.",
-            emitter.reading.posture(),
+            emitter.numerics,
         ));
         put("///");
         put("/// Emit it again instead of editing it.");

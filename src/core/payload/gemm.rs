@@ -32,7 +32,9 @@
 //! reading of a product shares one accumulation order by
 //! construction.
 
-use super::Differentiable;
+use crate::Numerics;
+
+use super::{Differentiable, Elementary};
 
 /// One dense matrix-multiplication job: `m x k` times `k x n`, each
 /// operand a spanning slice read through two strides.
@@ -135,6 +137,49 @@ impl<'buffers, Element> GemmTask<'buffers, Element> {
     /// Returns the right operand's `(row, column)` element strides.
     pub fn b_strides(&self) -> [usize; 2] {
         self.b_strides
+    }
+}
+
+impl<Element: Elementary> GemmTask<'_, Element> {
+    /// Offers the task to the element's [`gemm`](Elementary::gemm)
+    /// hook under `numerics`, which for `f32` and `f64` is the compiled
+    /// backend chain, and writes a served product into `product`, a
+    /// contiguous row-major `[m, n]` buffer.
+    ///
+    /// A `false` answer means the hook declined and `product` is
+    /// untouched: the caller computes the task itself, with
+    /// [`reference::multiply_into`](crate::reference::multiply_into).
+    /// The two together are the product of a run of a plan under
+    /// `numerics`, for a caller that owns its buffer; a function
+    /// written by [`Plan::emit_rust`](crate::Plan::emit_rust) from a
+    /// [`Fast`](Numerics::Fast) plan spells them so.
+    ///
+    /// The hook answers in a buffer of its own, so a served product
+    /// costs one allocation and one copy. Both are linear in the
+    /// output, and a backend takes only products large enough for the
+    /// arithmetic to outweigh them.
+    ///
+    /// # Panics
+    /// Panics if the hook serves the task and `product` does not hold
+    /// exactly `m * n` elements, or the hook answers another number of
+    /// them.
+    #[must_use = "a declined task is still to be computed"]
+    pub fn offer(&self, numerics: Numerics, product: &mut [Element]) -> bool {
+        let Some(served) = Element::gemm(self, numerics) else {
+            return false;
+        };
+        assert_eq!(
+            product.len(),
+            self.m * self.n,
+            "the product buffer must hold `m * n` elements"
+        );
+        assert_eq!(
+            served.len(),
+            product.len(),
+            "the `Elementary::gemm` contract requires `rows * columns` elements"
+        );
+        product.clone_from_slice(&served);
+        true
     }
 }
 

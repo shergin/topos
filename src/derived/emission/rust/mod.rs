@@ -19,8 +19,8 @@
 //! oracle. From an `Exact` plan conformance is bitwise. From a
 //! `Portable` plan the maps take the element's `fast` reading, as a
 //! `Portable` run does, and everything else is still the
-//! interpreter's bits. The function offers nothing to the backend
-//! chain, so a `Fast` plan writes that same portable function.
+//! interpreter's bits. From a `Fast` plan matrix products are also
+//! offered to the backend chain, and the bits depend on the build.
 //!
 //! State crosses into the function as [`Sources`]: the plan's
 //! parameters and leaves packed into one block, stamped with the

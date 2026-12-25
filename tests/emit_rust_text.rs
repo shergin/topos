@@ -9,6 +9,8 @@
 
 #[path = "emit_rust/cases.rs"]
 mod cases;
+#[path = "emit_rust/products.rs"]
+mod products;
 
 use std::env;
 use std::fs;
@@ -242,11 +244,47 @@ fn a_portable_text_is_the_exact_text_with_its_header_and_fast_maps() {
     }
 }
 
+/// Returns the lines of `text`, written from a `Fast` plan, as a
+/// `Portable` one spells them: another posture in the header, and each
+/// offered product as the plain kernel call.
+fn portable_spelling(text: &str) -> String {
+    let mut lines = Vec::new();
+    let mut task: Option<Vec<String>> = None;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let indent = &line[..line.len() - trimmed.len()];
+        if trimmed == "let task = || topos::GemmTask::new(" {
+            task = Some(vec![
+                format!("{indent}topos::reference::multiply_into("),
+                format!("{indent}    &topos::GemmTask::new("),
+            ]);
+            continue;
+        }
+        let Some(call) = &mut task else {
+            lines.push(line.replace("`Numerics::Fast`", "`Numerics::Portable`"));
+            continue;
+        };
+        if trimmed == "}" {
+            lines.append(call);
+            task = None;
+        } else if trimmed == ");" {
+            call.push(format!("{indent}    ),"));
+        } else if let Some(rest) = trimmed.strip_prefix("topos::reference::multiply_into(&task(), ")
+        {
+            let outer = &indent[4..];
+            let product = rest.strip_suffix(");").expect("the call is one line");
+            call.push(format!("{outer}    {product},"));
+            call.push(format!("{outer});"));
+        } else if !trimmed.starts_with("if !task().offer(topos::Numerics::Fast, ") {
+            call.push(format!("    {line}"));
+        }
+    }
+    lines.push(String::new());
+    lines.join("\n")
+}
+
 #[test]
-fn a_fast_plan_and_a_portable_plan_emit_the_same_text() {
-    // Emitted code offers no work to the backend chain, so a `Fast`
-    // plan has nothing more to write than a `Portable` one: two
-    // readings, not three.
+fn a_fast_plan_differs_from_a_portable_one_in_its_header_and_products() {
     for (name, case) in catalog::<f64>() {
         let emit = |numerics| {
             case.plan(numerics)
@@ -254,11 +292,32 @@ fn a_fast_plan_and_a_portable_plan_emit_the_same_text() {
                 .expect("the plan emits")
         };
         assert_eq!(
-            emit(Numerics::Fast),
+            portable_spelling(&emit(Numerics::Fast)),
             emit(Numerics::Portable),
-            "{name}: a `Fast` plan writes a third text"
+            "{name}"
         );
     }
+}
+
+#[test]
+fn the_fast_text_is_current() {
+    const PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/products_fast.rs"
+    );
+    let (network, input, root) = products::record();
+    let text = network
+        .entry([root])
+        .lower(Numerics::Fast)
+        .emit_rust("products_fast", [(input, "input")])
+        .expect("the plan emits");
+    if env::var_os("TOPOS_BLESS").is_some() {
+        fs::write(PATH, &text).expect("the file is writable");
+    }
+    assert!(
+        fs::read_to_string(PATH).unwrap_or_default() == text,
+        "{PATH} is stale; rewrite it with `TOPOS_BLESS=1`"
+    );
 }
 
 #[test]
