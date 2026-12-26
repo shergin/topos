@@ -7,23 +7,6 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## [Unreleased]
 
-### Added
-
-- `GemmTask::offer(numerics, product)` offers a matrix product to the
-  compiled backends and writes a served one into the caller's buffer.
-- The `gpt2-emitted` example runs GPT-2 as emitted Rust functions and
-  times them against the interpreted plan.
-
-### Changed
-
-- `Plan::emit_rust` writes a function of its own from a `Fast` plan:
-  each matrix product is offered to the backends the build compiled
-  in before the crate's own kernel runs. Until now a `Fast` plan wrote
-  the `Portable` function. A caller that relied on that for bits that
-  do not depend on the build, or for calls that never allocate, lowers
-  the plan under `Portable` instead. The text written from `Exact` and
-  `Portable` plans is unchanged.
-
 ## [0.14.1] - 2026-12-24
 
 ### Changed
