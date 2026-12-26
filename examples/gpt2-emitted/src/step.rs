@@ -5,7 +5,7 @@
 
 use topos::{Network, Numerics, Plan, Symbol, Tape, Tensor};
 
-use crate::decode::{Decoder, record_decode};
+use crate::decode::{Decoder, MASK_LEN, record_decode};
 use crate::model::{CONTEXT_LEN, EMBED_DIM, Gpt2};
 
 /// The inputs of the emitted functions, under the names their
@@ -27,7 +27,7 @@ pub struct Step {
     pub network: Network<f32>,
     pub inputs: Inputs,
     entry: Symbol,
-    /// Per layer, the next stream row and the updated caches.
+    /// Per layer, the next stream row and the rows to add to the caches.
     layers: Vec<[Symbol; 3]>,
     logits: Symbol,
 }
@@ -42,7 +42,7 @@ impl Step {
         let input = |rows: usize, columns: usize| tape.input(Tensor::filled([rows, columns], 0.0));
         let token_row = input(1, EMBED_DIM);
         let position = tape.input(Tensor::selection(vec![0], CONTEXT_LEN, 1.0));
-        let mask = input(1, CONTEXT_LEN);
+        let mask = input(1, MASK_LEN);
         let stream = input(1, EMBED_DIM);
         let keys = input(CONTEXT_LEN, EMBED_DIM);
         let values = input(CONTEXT_LEN, EMBED_DIM);
@@ -50,9 +50,9 @@ impl Step {
         let entry = gpt2.express_position(&tape, token_row, position);
         let layers = (0..gpt2.layers())
             .map(|layer| {
-                let (output, (keys, values)) =
-                    gpt2.express_layer(&tape, layer, stream, (keys, values), position, mask);
-                [output, keys, values].map(|value| value.symbol())
+                let (output, (key, value)) =
+                    gpt2.express_layer(&tape, layer, stream, (keys, values), mask);
+                [output, key, value].map(|value| value.symbol())
             })
             .collect();
         let logits = gpt2.express_logits(&tape, stream).symbol();
@@ -77,17 +77,17 @@ impl Step {
     }
 
     /// Returns the plan of the whole step under `numerics`: the
-    /// logits, then each layer's updated caches.
+    /// logits, then the rows each layer adds to its caches.
     pub fn whole_plan(&self, numerics: Numerics) -> Plan<f32> {
-        let caches: Vec<Symbol> = self
+        let rows: Vec<Symbol> = self
             .decoder
             .caches
             .iter()
-            .flat_map(|cache| [cache.keys_out, cache.values_out])
+            .flat_map(|cache| [cache.key, cache.value])
             .collect();
         self.network
             .entry([self.decoder.logits])
-            .observe(caches)
+            .observe(rows)
             .lower(numerics)
     }
 
@@ -97,20 +97,19 @@ impl Step {
         self.network.entry([self.entry]).lower(Numerics::Portable)
     }
 
-    /// Returns the plan of block `layer` under `numerics`.
+    /// Returns the plan of block `layer`.
     ///
     /// Every layer's plan has the same structure and so the same
     /// fingerprint: one emitted function serves them all, each with
-    /// its own packed weights. The posture is no part of a
-    /// fingerprint either, so the same weights serve the functions
-    /// written under every posture.
-    pub fn layer_plan(&self, layer: usize, numerics: Numerics) -> Plan<f32> {
-        self.network.entry(self.layers[layer]).lower(numerics)
+    /// its own packed weights.
+    pub fn layer_plan(&self, layer: usize) -> Plan<f32> {
+        self.network
+            .entry(self.layers[layer])
+            .lower(Numerics::Portable)
     }
 
-    /// Returns the plan of the way out: the final norm and the head,
-    /// under `numerics`.
-    pub fn logits_plan(&self, numerics: Numerics) -> Plan<f32> {
-        self.network.entry([self.logits]).lower(numerics)
+    /// Returns the plan of the way out: the final norm and the head.
+    pub fn logits_plan(&self) -> Plan<f32> {
+        self.network.entry([self.logits]).lower(Numerics::Portable)
     }
 }

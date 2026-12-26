@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- The `gpt2-emitted` example runs GPT-2 (124M) as emitted Rust
+  functions and times them against the interpreted plan.
+
 ## [0.14.1] - 2026-12-24
 
 ### Changed

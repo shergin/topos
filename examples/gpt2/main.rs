@@ -17,9 +17,9 @@
 //!
 //! One tape records two expressions of the same parameters
 //! (`notes/carry.md`): the full-context window and a one-token decode
-//! step whose per-layer key and value caches are caller-carried
-//! per-run inputs — the [`Carry`], advanced from each run's declared
-//! cache outputs. The default `tape` engine generates through the
+//! step whose per-layer key and value caches are per-run inputs. The
+//! step returns the rows it adds, and the [`Carry`] that owns the
+//! caches stores them. The default `tape` engine generates through the
 //! decode plan (prefill is token-by-token through the same plan);
 //! `full` keeps the full-context loop for comparison. `bf16` records
 //! the identical module tree over `Tensor<Bf16>` — the genericity the
@@ -59,7 +59,7 @@ use topos::{
     Bf16, Element, Emittable, Module, Numerics, Plan, Run, Symbol, Tape, Tensor, checkpoint,
 };
 
-use decode::{LayerCache, record_decode};
+use decode::{LayerCache, MASK_LEN, mask_row, record_decode};
 use model::{CONTEXT_LEN, EMBED_DIM, Gpt2, VOCABULARY_LEN, load};
 use tokenizer::Tokenizer;
 use weights::{Weights, cached_text};
@@ -101,50 +101,41 @@ fn record<E: Element + From<f32> + 'static>(tape: &Tape<E>, model: &Gpt2<E>) -> 
     }
 }
 
-/// The decode loop's pending feeds: one payload per carried cache
-/// input, advanced from each run's declared cache outputs
-/// (`notes/carry.md`).
+/// The decode loop's state: every layer's key and value cache, each
+/// under the symbol it is fed to (`notes/carry.md`).
 ///
-/// Feeding and advancing clone the caches; the zero-copy spelling (a
-/// consuming read on `Run`, the unfed-only default overlay in
-/// `Plan::forward`) was built and graded flat on both axes at this
-/// scale — ~57 MB of clones per step ride under the ~500 MB of
-/// weight traffic — so the simpler spelling stays, per the numbers.
+/// A step reads the caches and returns the rows to add; storing them
+/// is this struct's. A feed copies the caches into the run's tensors,
+/// ~19 MB per step under the ~500 MB of weight traffic.
 struct Carry<E> {
-    entries: Vec<(Symbol, Tensor<E>)>,
+    caches: Vec<(Symbol, Vec<E>)>,
 }
 
-impl<E: Element + From<f32>> Carry<E> {
+impl<E: Element + From<f32> + Copy> Carry<E> {
     /// Returns the empty caches: generation's initial state.
-    fn new(caches: &[LayerCache]) -> Self {
-        let zeros = || Tensor::filled([CONTEXT_LEN, EMBED_DIM], E::from(0.0));
-        let entries = caches
+    fn new(layers: &[LayerCache]) -> Self {
+        let caches = layers
             .iter()
-            .flat_map(|cache| [(cache.keys_in, zeros()), (cache.values_in, zeros())])
+            .flat_map(|layer| [layer.keys, layer.values])
+            .map(|symbol| (symbol, vec![E::from(0.0); CONTEXT_LEN * EMBED_DIM]))
             .collect();
-        Self { entries }
+        Self { caches }
     }
 
-    /// Returns this step's cache feeds.
+    /// Returns the next step's cache feeds.
     fn feeds(&self) -> impl Iterator<Item = (Symbol, Tensor<E>)> + '_ {
-        self.entries
-            .iter()
-            .map(|(symbol, payload)| (*symbol, payload.clone()))
+        self.caches.iter().map(|(symbol, elements)| {
+            let cache = Tensor::new([CONTEXT_LEN, EMBED_DIM], elements.clone());
+            (*symbol, cache)
+        })
     }
 
-    /// Returns the carry advanced from `run`: each cache input's next
-    /// payload is its pair's output in the run.
-    fn advanced(run: &Run<E>, caches: &[LayerCache]) -> Self {
-        let entries = caches
-            .iter()
-            .flat_map(|cache| {
-                [
-                    (cache.keys_in, run.of(cache.keys_out).clone()),
-                    (cache.values_in, run.of(cache.values_out).clone()),
-                ]
-            })
-            .collect();
-        Self { entries }
+    /// Stores the rows `run` computed for the token at position `at`.
+    fn store(&mut self, run: &Run<E>, layers: &[LayerCache], at: usize) {
+        let rows = layers.iter().flat_map(|layer| [layer.key, layer.value]);
+        for ((_, cache), row) in self.caches.iter_mut().zip(rows) {
+            cache[at * EMBED_DIM..][..EMBED_DIM].copy_from_slice(&run.of(row).to_vec());
+        }
     }
 }
 
@@ -311,7 +302,7 @@ where
         let outputs: Vec<Symbol> = decoder
             .caches
             .iter()
-            .flat_map(|cache| [cache.keys_out, cache.values_out])
+            .flat_map(|cache| [cache.key, cache.value])
             .collect();
         let plan: Plan<E> = network
             .entry([decoder.logits])
@@ -330,21 +321,9 @@ where
                 table[token * EMBED_DIM..(token + 1) * EMBED_DIM].to_vec(),
             )
         };
-        let mask_row = |until: usize| {
-            let elements: Vec<E> = (0..CONTEXT_LEN)
-                .map(|at| {
-                    if at <= until {
-                        E::from(0.0)
-                    } else {
-                        E::from(f32::NEG_INFINITY)
-                    }
-                })
-                .collect();
-            Tensor::new([1, CONTEXT_LEN], elements)
-        };
-        // One step: feed the carry and the row's transients, read the
-        // logits, advance the carry from the run's cache outputs.
-        let step = |carry: Carry<E>, token: usize, at: usize| -> (Vec<f32>, Carry<E>) {
+        // One step: feed the caches and the row's transients, store the
+        // rows the run adds, read the logits.
+        let step = |carry: &mut Carry<E>, token: usize, at: usize| -> Vec<f32> {
             let run = plan.forward(
                 &parameters,
                 carry.feeds().chain([
@@ -353,14 +332,15 @@ where
                         decoder.position,
                         Tensor::selection(vec![at], CONTEXT_LEN, E::from(1.0)),
                     ),
-                    (decoder.mask, mask_row(at)),
+                    (
+                        decoder.mask,
+                        Tensor::new([1, MASK_LEN], mask_row::<E>(at).to_vec()),
+                    ),
                 ]),
             );
+            carry.store(&run, &decoder.caches, at);
             let logits = run.of(decoder.logits).to_vec();
-            (
-                logits.iter().map(|&element| f32::from(element)).collect(),
-                Carry::advanced(&run, &decoder.caches),
-            )
+            logits.iter().map(|&element| f32::from(element)).collect()
         };
 
         // Prefill is token-by-token through the same plan: the carry
@@ -369,7 +349,7 @@ where
         let mut carry = Carry::new(&decoder.caches);
         let mut logits = Vec::new();
         for (at, &token) in window.iter().enumerate() {
-            (logits, carry) = step(carry, token, at);
+            logits = step(&mut carry, token, at);
         }
         println!(
             "prefilled {} tokens in {:.2}s",
@@ -389,7 +369,7 @@ where
             print!("{}", tokenizer.decode(&[token]));
             std::io::stdout().flush().expect("stdout flushes");
             if index + 1 < count {
-                (logits, carry) = step(carry, token, window.len() - 1);
+                logits = step(&mut carry, token, window.len() - 1);
             }
         }
         let elapsed = generation.elapsed().as_secs_f64();

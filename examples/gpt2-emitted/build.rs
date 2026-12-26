@@ -1,8 +1,6 @@
 //! Writes GPT-2's one-token decode step as three Rust functions, which
 //! `src/main.rs` includes: `enter`, `block`, and `logits`. The model
 //! has twelve blocks of one structure, so one `block` serves them all.
-//! The two functions with matrix products are written twice, under
-//! `Portable` and, as `block_fast` and `logits_fast`, under `Fast`.
 //! Only the structure matters here: the checkpoint is never read at
 //! build time.
 
@@ -19,8 +17,6 @@ mod step;
 #[allow(dead_code)]
 #[path = "../gpt2/weights.rs"]
 mod weights;
-
-use topos::Numerics;
 
 fn main() {
     // The shared model files sit outside this package, where Cargo
@@ -46,24 +42,18 @@ fn main() {
             ],
         )
         .expect(expectation);
-    for (numerics, block, logits) in [
-        (Numerics::Portable, "block", "logits"),
-        (Numerics::Fast, "block_fast", "logits_fast"),
-    ] {
-        step.layer_plan(0, numerics)
-            .emit_rust_to_out_dir(
-                block,
-                [
-                    (inputs.stream, "stream"),
-                    (inputs.keys, "keys"),
-                    (inputs.values, "values"),
-                    (inputs.position, "position"),
-                    (inputs.mask, "mask"),
-                ],
-            )
-            .expect(expectation);
-        step.logits_plan(numerics)
-            .emit_rust_to_out_dir(logits, [(inputs.stream, "stream")])
-            .expect(expectation);
-    }
+    step.layer_plan(0)
+        .emit_rust_to_out_dir(
+            "block",
+            [
+                (inputs.stream, "stream"),
+                (inputs.keys, "keys"),
+                (inputs.values, "values"),
+                (inputs.mask, "mask"),
+            ],
+        )
+        .expect(expectation);
+    step.logits_plan()
+        .emit_rust_to_out_dir("logits", [(inputs.stream, "stream")])
+        .expect(expectation);
 }

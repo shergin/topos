@@ -51,9 +51,9 @@ their text exactly.
 own interpreter — a KV cache with no new engine concept
 (`notes/carry.md`). Each layer's keys and values live in
 capacity-shaped caches that are ordinary per-run inputs; a step
-feeds the carry plus ~4 KB of transients (the embedded token row, a
-position one-hot, a mask row), appends the new rows by `scatter`,
-and reads the logits plus the updated caches back. Prefill is
+feeds the caches plus ~4 KB of transients (the embedded token row, a
+position one-hot, a mask row) and reads back the logits and the one
+row it adds to each cache, which the loop stores. Prefill is
 token-by-token through the same plan.
 
 **`full`** is the pre-cache loop kept as the baseline: the whole
@@ -148,14 +148,13 @@ accessor. Forward-only plans compiled
 once serve every step of every engine.
 
 Beside `express`, each struct records a one-token decode step
-(`express_decode`): the caches arrive as inputs, the new key and
-value rows land by `scatter` over the position one-hot (the row
-being still zero, the append is a pure add), and the same one-hot
-gathers the position embedding row. The loop's only state is the
-`Carry` in [`main.rs`](main.rs) — the pending cache feeds, a plain
-caller-owned value advanced from each run's cache outputs, so two
-divergent continuations of one prefill are one `Carry` clone
-apart.
+(`express_decode`): the caches arrive as inputs, each head attends
+over the cached rows and the token's own, and the token's key and
+value rows come back as outputs. The step only reads the caches, so it
+stays a pure function that never copies one. The loop's only state is
+the `Carry` in [`main.rs`](main.rs), a plain caller-owned value that
+stores each step's rows, so two divergent continuations of one prefill
+are one copy of the `Carry` apart.
 
 The tree's `visit` paths mirror the checkpoint's own tensor names
 (`h.{i}.attn.c_attn`, `ln_f`, ...), so loading the pretrained

@@ -12,10 +12,11 @@
 //! checkpoint disagree on.
 //!
 //! Beside the full-context `express`, the tree records a one-token
-//! decode step (`notes/carry.md`): each layer's keys and values live
-//! in caller-carried capacity-shaped caches, the step appends the new
-//! token's rows by a `scatter` over the position one-hot, and only
-//! one stream row flows through the stack. The two expressions share
+//! decode step (`notes/carry.md`): each layer's earlier keys and values
+//! are inputs of a fixed capacity, only one stream row flows through
+//! the stack, and the step returns the one key row and value row it
+//! adds per layer. Storing them is the caller's, so the step stays a
+//! pure function and never copies a cache. The two expressions share
 //! the same parameters on the same tape, so one `Parameters` value
 //! serves both plans.
 //!
@@ -95,16 +96,16 @@ impl<E: Element> Module<E> for Gelu {
     }
 }
 
-/// One block's key and value caches, in that order: what the decode
-/// step takes per block and hands back with the step's rows appended.
+/// A block's keys and values, in that order: the caches a decode step
+/// reads, or the rows it adds to them.
 pub type CachePair<'tape, E> = (Value<'tape, E>, Value<'tape, E>);
 
-/// One decode step's results: the output row and the caches with the
-/// step's key and value rows appended.
+/// One decode step's results: the output row, and the key and value
+/// rows the step adds to the caches.
 struct Decoded<'tape, E> {
     output: Value<'tape, E>,
-    keys: Value<'tape, E>,
-    values: Value<'tape, E>,
+    key: Value<'tape, E>,
+    value: Value<'tape, E>,
 }
 
 /// Multi-head causal self-attention over the fused query-key-value
@@ -134,37 +135,43 @@ impl<E: Element + From<f32>> Attention<E> {
 }
 
 impl<E: Element> Attention<E> {
-    /// Records the one-token decode step: the row's fused projection
-    /// appends its key and value rows into the caches (a `scatter`
-    /// by the position one-hot over a still-zero row, so the append
-    /// is a pure add), and the row's query attends over the whole
-    /// capacity under the fed mask row. The full-context `mask` leaf
+    /// Records the one-token decode step: the row's query attends over
+    /// the cached rows and over the row's own key and value, which are
+    /// also returned for the caller to store.
+    ///
+    /// The caches are only read. Each head scores the cache and the new
+    /// row apart and joins the scores, so the softmax runs over both
+    /// and nothing the size of a cache is ever built. `mask` covers the
+    /// capacity and then the new row. The full-context `mask` leaf
     /// plays no part here.
     fn express_decode<'tape>(
         &self,
         tape: &'tape Tape<E>,
         input: Value<'tape, E>,
-        keys: Value<'tape, E>,
-        values: Value<'tape, E>,
-        position: Value<'tape, E>,
+        (keys, values): CachePair<'tape, E>,
         mask: Value<'tape, E>,
     ) -> Decoded<'tape, E> {
         let scale = tape.resolve(self.scale);
         let fused = self.fused.express(input);
-        let keys = keys + fused.narrow(1, EMBED_DIM, EMBED_DIM).scatter(position);
-        let values = values + fused.narrow(1, 2 * EMBED_DIM, EMBED_DIM).scatter(position);
+        let new_key = fused.narrow(1, EMBED_DIM, EMBED_DIM);
+        let new_value = fused.narrow(1, 2 * EMBED_DIM, EMBED_DIM);
         let heads: Vec<Value<'tape, E>> = (0..HEAD_COUNT)
             .map(|head| {
-                let query = fused.narrow(1, head * HEAD_DIM, HEAD_DIM);
-                let key = keys.narrow(1, head * HEAD_DIM, HEAD_DIM);
-                let value = values.narrow(1, head * HEAD_DIM, HEAD_DIM);
-                scaled_dot_product(query, key, value, mask, scale)
+                let of_head = |rows: Value<'tape, E>| rows.narrow(1, head * HEAD_DIM, HEAD_DIM);
+                let query = of_head(fused);
+                let cached = query.matmul(of_head(keys).transpose());
+                let own = query.matmul(of_head(new_key).transpose());
+                let scores = concat(&[cached, own], 1);
+                let weights = (scores * scale.broadcast_like(scores) + mask).softmax(1);
+                let cached = weights.narrow(1, 0, CONTEXT_LEN).matmul(of_head(values));
+                let own = weights.narrow(1, CONTEXT_LEN, 1).matmul(of_head(new_value));
+                cached + own
             })
             .collect();
         Decoded {
             output: self.projection.express(concat(&heads, 1)),
-            keys,
-            values,
+            key: new_key,
+            value: new_value,
         }
     }
 }
@@ -255,30 +262,23 @@ impl<E: Element + From<f32>> Block<E> {
 impl<E: Element> Block<E> {
     /// Records the block's one-token decode step over the stream row:
     /// the same pre-norm wiring as `express`, with attention reading
-    /// and updating the layer's caches.
+    /// the layer's caches.
     fn express_decode<'tape>(
         &self,
         tape: &'tape Tape<E>,
         input: Value<'tape, E>,
-        keys: Value<'tape, E>,
-        values: Value<'tape, E>,
-        position: Value<'tape, E>,
+        caches: CachePair<'tape, E>,
         mask: Value<'tape, E>,
     ) -> Decoded<'tape, E> {
-        let attended = self.attention.express_decode(
-            tape,
-            self.attention_norm.express(input),
-            keys,
-            values,
-            position,
-            mask,
-        );
+        let normalized = self.attention_norm.express(input);
+        let attended = self
+            .attention
+            .express_decode(tape, normalized, caches, mask);
         let stream = input + attended.output;
         let lifted = self.feed_forward.express(self.hidden_norm.express(stream));
         Decoded {
             output: stream + lifted,
-            keys: attended.keys,
-            values: attended.values,
+            ..attended
         }
     }
 }
@@ -391,13 +391,12 @@ impl<E: Element> Gpt2<E> {
     }
 
     /// Records the one-token decode step over the embedded `[1, embed]`
-    /// row: the position row (gathered by the same one-hot that places
-    /// the cache appends), the block stack over the caches, the final
-    /// norm, and the logits of the tied head.
+    /// row: the position row, the block stack over the caches, the
+    /// final norm, and the logits of the tied head.
     ///
     /// `caches` pairs each layer's key and value cache inputs in block
-    /// order; the returned pairs are the updated caches in the same
-    /// order.
+    /// order; the returned pairs are the rows the step adds to them, in
+    /// the same order.
     pub fn express_decode<'tape>(
         &self,
         tape: &'tape Tape<E>,
@@ -408,13 +407,13 @@ impl<E: Element> Gpt2<E> {
     ) -> (Value<'tape, E>, Vec<CachePair<'tape, E>>) {
         assert_eq!(caches.len(), self.blocks.len(), "one cache pair per block");
         let mut stream = self.express_position(tape, embedded, position);
-        let mut updated = Vec::with_capacity(caches.len());
+        let mut rows = Vec::with_capacity(caches.len());
         for (layer, &pair) in caches.iter().enumerate() {
-            let (output, pair) = self.express_layer(tape, layer, stream, pair, position, mask);
+            let (output, added) = self.express_layer(tape, layer, stream, pair, mask);
             stream = output;
-            updated.push(pair);
+            rows.push(added);
         }
-        (self.express_logits(tape, stream), updated)
+        (self.express_logits(tape, stream), rows)
     }
 
     /// Records the decode step's way in: the embedded row plus the
@@ -430,19 +429,18 @@ impl<E: Element> Gpt2<E> {
     }
 
     /// Records one block of the decode step alone: the stream row and
-    /// the block's caches in, the next stream row and the updated
-    /// caches out.
+    /// the block's caches in, the next stream row and the rows to add
+    /// to the caches out.
     pub fn express_layer<'tape>(
         &self,
         tape: &'tape Tape<E>,
         layer: usize,
         stream: Value<'tape, E>,
-        (keys, values): CachePair<'tape, E>,
-        position: Value<'tape, E>,
+        caches: CachePair<'tape, E>,
         mask: Value<'tape, E>,
     ) -> (Value<'tape, E>, CachePair<'tape, E>) {
-        let decoded = self.blocks[layer].express_decode(tape, stream, keys, values, position, mask);
-        (decoded.output, (decoded.keys, decoded.values))
+        let decoded = self.blocks[layer].express_decode(tape, stream, caches, mask);
+        (decoded.output, (decoded.key, decoded.value))
     }
 
     /// Records the decode step's way out: the final norm of the stream

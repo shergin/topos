@@ -7,17 +7,19 @@
 //! way in, one for a transformer block, one for the logits. The twelve
 //! blocks differ in their weights and not in their structure, so the
 //! block function is called twelve times with twelve packed
-//! `Sources`. Four engines then generate from the same prompt,
-//! taking turns token by token so that a change in the machine's load
-//! falls on all of them: the emitted functions and the interpreted plan, each
-//! under two postures.
+//! `Sources`. A block reads its key and value caches and returns the
+//! one row to add to each; the caches belong to this program, which
+//! stores the rows.
 //!
-//! - `Portable` computes the same bits in every build. The emitted
-//!   functions and the plan must produce the same logits bit for bit,
-//!   which is asserted.
-//! - `Fast` may use the backends compiled in (`--features accelerate`
-//!   or `simd`). In a build without them it computes what `Portable`
-//!   does.
+//! Three engines then generate from the same prompt, taking turns token
+//! by token so that a change in the machine's load falls on all of them:
+//!
+//! - the plan under `Portable`, interpreted;
+//! - the emitted functions, written under `Portable`, which must produce
+//!   the same logits bit for bit, and this is asserted;
+//! - the plan under `Fast`, interpreted, which may use the backends
+//!   compiled in (`--features accelerate` or `simd`). In a build without
+//!   them it computes what `Portable` does.
 //!
 //! A step's time covers the model and the handover of the key and
 //! value caches, and leaves sampling and printing out.
@@ -34,9 +36,7 @@ mod decode;
 mod emitted {
     topos::include_emitted!("enter");
     topos::include_emitted!("block");
-    topos::include_emitted!("block_fast");
     topos::include_emitted!("logits");
-    topos::include_emitted!("logits_fast");
 }
 #[allow(dead_code)]
 #[path = "../../gpt2/model.rs"]
@@ -50,11 +50,11 @@ mod tokenizer;
 mod weights;
 
 use std::env;
-use std::thread;
 use std::time::{Duration, Instant};
 
-use topos::{Numerics, Parameters, Plan, Sources, Symbol, Tensor};
+use topos::{Numerics, Parameters, Plan, Sources, Tensor};
 
+use decode::{MASK_LEN, mask_row};
 use model::{CONTEXT_LEN, EMBED_DIM, VOCABULARY_LEN, load};
 use step::Step;
 use tokenizer::Tokenizer;
@@ -66,11 +66,6 @@ const END_OF_TEXT: usize = 50256;
 /// How many elements one layer's key or value cache holds.
 const CACHE_LEN: usize = CONTEXT_LEN * EMBED_DIM;
 
-/// The stack of the thread that calls the emitted functions, which
-/// keep every intermediate value, caches included, in stack arrays.
-const STACK_LEN: usize = 64 << 20;
-
-type Row = [f32; EMBED_DIM];
 type Cache = [f32; CACHE_LEN];
 
 /// One way to run the decode step, holding its own caches.
@@ -79,16 +74,16 @@ trait Engine {
     fn step(&mut self, token: usize, at: usize) -> Vec<f32>;
 }
 
-/// One transformer block: its packed weights and what its last call
-/// returned, which is the next stream row and the updated caches.
+/// One transformer block: its packed weights and its caches, which the
+/// emitted function reads and this program owns.
 struct Layer {
     sources: Sources<f32>,
-    outputs: Box<(Row, Cache, Cache)>,
+    keys: Box<Cache>,
+    values: Box<Cache>,
 }
 
 /// The functions compiled into this program.
 struct Emitted<'model> {
-    numerics: Numerics,
     entry: Sources<f32>,
     layers: Vec<Layer>,
     logits: Sources<f32>,
@@ -96,23 +91,18 @@ struct Emitted<'model> {
 }
 
 impl<'model> Emitted<'model> {
-    fn new(
-        step: &Step,
-        numerics: Numerics,
-        parameters: &Parameters<f32>,
-        table: &'model [f32],
-    ) -> Self {
+    fn new(step: &Step, parameters: &Parameters<f32>, table: &'model [f32]) -> Self {
         let layers = (0..step.gpt2.layers())
             .map(|layer| Layer {
-                sources: step.layer_plan(layer, numerics).sources(parameters),
-                outputs: Box::new(([0.0; EMBED_DIM], [0.0; CACHE_LEN], [0.0; CACHE_LEN])),
+                sources: step.layer_plan(layer).sources(parameters),
+                keys: Box::new([0.0; CACHE_LEN]),
+                values: Box::new([0.0; CACHE_LEN]),
             })
             .collect();
         Self {
-            numerics,
             entry: step.entry_plan().sources(parameters),
             layers,
-            logits: step.logits_plan(numerics).sources(parameters),
+            logits: step.logits_plan().sources(parameters),
             table,
         }
     }
@@ -126,19 +116,19 @@ impl Engine for Emitted<'_> {
         let mask = mask_row(at);
         let mut stream = emitted::enter(&self.entry, row, &[at]);
         for layer in &mut self.layers {
-            let (_, keys, values) = &*layer.outputs;
-            let sources = &layer.sources;
-            *layer.outputs = match self.numerics {
-                Numerics::Fast => emitted::block_fast(sources, &[at], &mask, &stream, keys, values),
-                _ => emitted::block(sources, &[at], &mask, &stream, keys, values),
-            };
-            stream = layer.outputs.0;
+            let (output, key, value) =
+                emitted::block(&layer.sources, &mask, &stream, &layer.keys, &layer.values);
+            store(&mut *layer.keys, at, &key);
+            store(&mut *layer.values, at, &value);
+            stream = output;
         }
-        match self.numerics {
-            Numerics::Fast => emitted::logits_fast(&self.logits, &stream).to_vec(),
-            _ => emitted::logits(&self.logits, &stream).to_vec(),
-        }
+        emitted::logits(&self.logits, &stream).to_vec()
     }
+}
+
+/// Writes `row` as row `at` of `cache`.
+fn store(cache: &mut [f32], at: usize, row: &[f32]) {
+    cache[at * EMBED_DIM..][..EMBED_DIM].copy_from_slice(row);
 }
 
 /// A plan walked by the interpreter.
@@ -147,7 +137,8 @@ struct Interpreted<'model> {
     plan: Plan<f32>,
     parameters: &'model Parameters<f32>,
     table: &'model [f32],
-    caches: Vec<(Symbol, Tensor<f32>)>,
+    /// Every layer's key cache, then its value cache.
+    caches: Vec<[Vec<f32>; 2]>,
 }
 
 impl<'model> Interpreted<'model> {
@@ -157,19 +148,12 @@ impl<'model> Interpreted<'model> {
         parameters: &'model Parameters<f32>,
         table: &'model [f32],
     ) -> Self {
-        let zeros = || Tensor::filled([CONTEXT_LEN, EMBED_DIM], 0.0);
-        let caches = step
-            .decoder
-            .caches
-            .iter()
-            .flat_map(|cache| [(cache.keys_in, zeros()), (cache.values_in, zeros())])
-            .collect();
         Self {
             step,
             plan: step.whole_plan(numerics),
             parameters,
             table,
-            caches,
+            caches: vec![[vec![0.0; CACHE_LEN], vec![0.0; CACHE_LEN]]; step.gpt2.layers()],
         }
     }
 }
@@ -179,23 +163,25 @@ impl Engine for Interpreted<'_> {
         let decoder = &self.step.decoder;
         let row = Tensor::new([1, EMBED_DIM], embedded(self.table, token).to_vec());
         let position = Tensor::selection(vec![at], CONTEXT_LEN, 1.0);
-        let mask = Tensor::new([1, CONTEXT_LEN], mask_row(at).to_vec());
-        let feeds = std::mem::take(&mut self.caches).into_iter().chain([
-            (decoder.stream, row),
-            (decoder.position, position),
-            (decoder.mask, mask),
-        ]);
-        let run = self.plan.forward(self.parameters, feeds);
-        self.caches = decoder
+        let mask = Tensor::new([1, MASK_LEN], mask_row(at).to_vec());
+        let fed = |cache: &Vec<f32>| Tensor::new([CONTEXT_LEN, EMBED_DIM], cache.clone());
+        let feeds = decoder
             .caches
             .iter()
-            .flat_map(|cache| {
-                [
-                    (cache.keys_in, run.of(cache.keys_out).clone()),
-                    (cache.values_in, run.of(cache.values_out).clone()),
-                ]
+            .zip(&self.caches)
+            .flat_map(|(symbols, [keys, values])| {
+                [(symbols.keys, fed(keys)), (symbols.values, fed(values))]
             })
-            .collect();
+            .chain([
+                (decoder.stream, row),
+                (decoder.position, position),
+                (decoder.mask, mask),
+            ]);
+        let run = self.plan.forward(self.parameters, feeds);
+        for (symbols, [keys, values]) in decoder.caches.iter().zip(&mut self.caches) {
+            store(keys, at, &run.of(symbols.key).to_vec());
+            store(values, at, &run.of(symbols.value).to_vec());
+        }
         run.of(decoder.logits).to_vec()
     }
 }
@@ -203,12 +189,6 @@ impl Engine for Interpreted<'_> {
 /// Returns the embedding of `token`: its row of the token table.
 fn embedded(table: &[f32], token: usize) -> &[f32] {
     &table[token * EMBED_DIM..][..EMBED_DIM]
-}
-
-/// Returns the attention mask of position `at`, which hides the cache
-/// rows not written yet.
-fn mask_row(at: usize) -> [f32; CONTEXT_LEN] {
-    std::array::from_fn(|index| if index <= at { 0.0 } else { f32::NEG_INFINITY })
 }
 
 /// What one engine produced: every step's logits, the tokens it chose,
@@ -302,14 +282,12 @@ fn run(text: &str, count: usize) {
     let parameters = load(&step.network.parameters(), &step.gpt2, &Weights::load());
     let table = parameters.of(step.gpt2.embeddings()).to_vec();
 
-    let emitted = |numerics| Emitted::new(&step, numerics, &parameters, &table);
     let interpreted = |numerics| Interpreted::new(&step, numerics, &parameters, &table);
     let outcomes = generate(
         &mut [
             &mut interpreted(Numerics::Portable),
-            &mut emitted(Numerics::Portable),
+            &mut Emitted::new(&step, &parameters, &table),
             &mut interpreted(Numerics::Fast),
-            &mut emitted(Numerics::Fast),
         ],
         &prompt,
         count,
@@ -318,7 +296,6 @@ fn run(text: &str, count: usize) {
         "Portable, interpreted",
         "Portable, emitted",
         "Fast, interpreted",
-        "Fast, emitted",
     ];
 
     let reference = &outcomes[0];
@@ -350,10 +327,5 @@ fn main() {
     let count = env::args()
         .nth(2)
         .map_or(40, |argument| argument.parse().expect("a token count"));
-    thread::Builder::new()
-        .stack_size(STACK_LEN)
-        .spawn(move || run(&text, count))
-        .expect("the thread starts")
-        .join()
-        .expect("the run completes");
+    run(&text, count);
 }

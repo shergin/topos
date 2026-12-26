@@ -397,14 +397,9 @@ Emitted from an `Exact` plan, it returns the bits of
 `Portable` plan, it writes every `exp` and `tanh` with the vector
 kernels, inside its own loops; it then equals that plan's run bit
 for bit, in every build, and a model with no `exp` or `tanh` (the
-ReLU networks above) still gets the interpreter's bits. Emitted
-from a `Fast` plan, it computes maps as `Portable` does and offers
-every matrix product to the backends the build compiled in, before
-the crate's own kernel. Its bits then depend on the build and the
-machine, and a product a backend serves allocates its answer. The
-backends decline small products, so a small network gains nothing
-from `Fast`, and in a build without them the function computes the
-`Portable` bits.
+ReLU networks above) still gets the interpreter's bits. There is
+no third kind: emitted code never calls a hardware backend, so a
+`Fast` plan writes the same function as a `Portable` one.
 
 If a model with `tanh` or `exp` must replay exactly what it
 served, lower it under `Portable`. That is the posture that gives
@@ -438,15 +433,20 @@ only:
 
 | engine | tokens/s |
 |---|---|
-| `Plan::forward`, `Portable` | 24 |
-| emitted functions, `Portable`, the same bits | 31 |
-| `Plan::forward`, `Fast` with `accelerate` | 55 |
-| emitted functions, `Fast` with `accelerate` | 50 |
+| `Plan::forward`, `Portable` | 26 |
+| emitted functions, the same bits | 36 |
+| `Plan::forward`, `Fast` with `accelerate` | 59 |
 
-At this size the matrix products decide, so a backend wins, and
-once it serves them the emitted functions have no lead left: about a
-fifth of their time goes to copying the key and value caches, which
-every block takes and returns whole.
+At this size the matrix products decide, so a backend wins. Emitted
+code still does not call one. A prototype that did was no faster than
+`Plan::forward` with the same backend, and it gave up what an emitted
+function is for: bits that do not depend on the build. A model that
+wants a backend runs its plan.
+
+Keep large state out of a function's results. A block reads its key
+and value caches and returns only the one row it adds to each, which
+the caller stores. Returning the updated caches whole costs a copy of
+each per call, and made the same model a tenth slower.
 
 Limits today:
 
