@@ -12,6 +12,7 @@ use crate::graph::{
 };
 use crate::op::Op;
 
+use super::cut::{Cut, assert_reached, bind_feeds};
 use super::pattern::{
     BatchNormalization, Candidate, Candidates, Catalog, Pattern, PatternMatch, ReduceWindow, View,
     WindowProduct,
@@ -121,6 +122,10 @@ pub struct Plan<E> {
     /// then observes, first occurrence kept. Emission honors this
     /// order.
     results: Vec<Symbol>,
+    /// The declared givens in declaration order, first occurrence
+    /// kept: the values every run must be fed. Each is an input in
+    /// the plan's own columns, whatever the tape recorded there.
+    givens: Vec<Symbol>,
     /// Per node, the slots whose last forward reader this node is and
     /// which the analysis licenses for release: everything outside the
     /// keep-set and read contract. Forward-only runs execute every
@@ -147,17 +152,33 @@ pub struct Plan<E> {
 }
 
 impl<E: Element> Plan<E> {
-    /// Compiles the plan for `network`: reachability from the roots,
-    /// the readable set, and the release analysis.
-    fn new(
-        network: &Network<E>,
-        roots: &[Symbol],
-        observe: &[Symbol],
-        backward: bool,
-        numerics: Numerics,
-    ) -> Self {
+    /// Compiles the plan for `network`: the cut at the entry's
+    /// givens, reachability from the roots, the readable set, and the
+    /// release analysis.
+    fn new(network: &Network<E>, entry: &Entry, numerics: Numerics) -> Self {
+        let Entry {
+            roots,
+            observe,
+            given,
+            backward,
+        } = entry;
+        let backward = *backward;
         let training = backward;
-        let structure = network.structure().clone();
+        // Everything below reads the cut columns and none of it knows
+        // about givens: a given is an operand-free input there.
+        let Cut {
+            structure,
+            inputs,
+            givens,
+            interior,
+        } = Cut::new(network, given);
+        assert!(
+            !(training && interior),
+            "an entry that is given a computed value cannot answer engine `backward`: \
+             the reverse scan would stop at the given and answer the derivative with it \
+             held fixed, which a recorded gradient does not; record the gradient with \
+             `Tape::differentiate` and declare it a root"
+        );
         let length = structure.len();
 
         let mut readable = vec![false; length];
@@ -172,6 +193,7 @@ impl<E: Element> Plan<E> {
             seeds.push(id);
         }
         let wanted = structure.ancestors(seeds);
+        assert_reached(&givens, &wanted);
 
         // Patterns: discovery pools every closed candidate over the
         // frozen columns, posture-blind; each consumer then elects
@@ -268,11 +290,12 @@ impl<E: Element> Plan<E> {
         Self {
             origin: network.origin(),
             structure,
-            inputs: Arc::clone(network.inputs()),
+            inputs,
             parameter_slots: network.parameters_len(),
             wanted,
             readable: Arc::new(readable),
             results,
+            givens,
             releases,
             candidates,
             home,
@@ -309,6 +332,11 @@ impl<E: Element> Plan<E> {
     /// Returns the public snapshot of the node `symbol` names inside
     /// the plan's graph prefix.
     ///
+    /// The snapshot is of the plan's own columns, so a given value
+    /// answers as an `Input` with no operands, whatever the tape
+    /// recorded there; [`Network::node`](crate::Network::node) still
+    /// answers the recorded node.
+    ///
     /// # Panics
     /// Panics if `symbol` belongs to a different network or is not
     /// allocated in the prefix.
@@ -333,6 +361,16 @@ impl<E: Element> Plan<E> {
     /// returns exactly these values in exactly this order.
     pub fn results(&self) -> &[Symbol] {
         &self.results
+    }
+
+    /// Returns the declared givens in declaration order, first
+    /// occurrence kept: the values every run of this plan must be
+    /// fed, the dual of [`Plan::results`].
+    ///
+    /// Together with the scheduled inputs in [`Plan::nodes`], this is
+    /// everything a run reads from its caller besides the parameters.
+    pub fn givens(&self) -> &[Symbol] {
+        &self.givens
     }
 
     /// Returns the plan's op column, for plan consumers such as
@@ -524,7 +562,9 @@ impl<E: Element> Plan<E> {
     /// Renders the plan's decisions: one line per evaluated node with
     /// its operation, shape, and liveness, then the summary — the
     /// memory and numerics postures the plan was made under, node and
-    /// readable counts, and the static live-volume story (in elements;
+    /// readable counts, the given nodes if the entry declared any
+    /// (each prints as the `Input` it is in this plan), and the
+    /// static live-volume story (in elements;
     /// constants and placeholders count as zero, so the figures are the
     /// plan's own accounting, not allocator truth). Engine-backward
     /// plans report their release *floor* — what the analysis could
@@ -591,6 +631,15 @@ impl<E: Element> Plan<E> {
             self.readable.iter().filter(|&&readable| readable).count(),
         )
         .expect("writing to a string cannot fail");
+        if !self.givens.is_empty() {
+            let nodes: Vec<String> = self
+                .givens
+                .iter()
+                .map(|given| given.id.index().to_string())
+                .collect();
+            writeln!(lines, "given: nodes {}", nodes.join(", "))
+                .expect("writing to a string cannot fail");
+        }
         let groups = self.home().groups();
         if groups > 0 {
             writeln!(
@@ -622,8 +671,8 @@ impl<E: Element> Plan<E> {
 
 impl<E: Element> Plan<E> {
     /// Runs the plan with parameter payloads read from `parameters`
-    /// and `feeds` bound to declared inputs for this run only,
-    /// returning a run carrying the readable values.
+    /// and `feeds` bound to declared inputs and givens for this run
+    /// only, returning a run carrying the readable values.
     ///
     /// The plan is self-contained: it executes its own frozen columns
     /// and input defaults, so no network is borrowed — the state walks
@@ -641,8 +690,9 @@ impl<E: Element> Plan<E> {
     /// # Panics
     /// Panics if `parameters` belongs to a different network or does
     /// not cover the plan's parameter slots, if a fed symbol does not
-    /// name an input inside the plan's prefix, or if a fed payload's
-    /// shape differs from the input's recorded shape.
+    /// name an input or a given inside the plan's prefix, if a fed
+    /// payload's shape differs from the recorded shape, or if a given
+    /// is not fed.
     pub fn forward(
         &self,
         parameters: &Parameters<E>,
@@ -656,22 +706,14 @@ impl<E: Element> Plan<E> {
         // exit.
         let _numerics = NumericsScope::enter(self.numerics);
 
-        let mut bindings = Vec::new();
-        for (symbol, payload) in feeds {
-            let index = Kinship::over(self.origin, self.len())
-                .locate(symbol, "symbol is not allocated in the plan's graph prefix");
-            let slot = match self.structure.ops.get(index) {
-                Some(Op::Input(input)) => input.0,
-                _ => panic!("only inputs can be fed"),
-            };
-            assert_eq!(
-                payload.shape(),
-                self.structure.shapes[index],
-                "fed payload must match the input's recorded shape"
-            );
-            bindings.push((slot, payload));
-        }
-        let inputs = SlotStore::overlaid(&self.inputs, bindings);
+        let inputs = bind_feeds(
+            &self.structure,
+            Kinship::over(self.origin, self.len()),
+            "symbol is not allocated in the plan's graph prefix",
+            &self.inputs,
+            &self.givens,
+            feeds,
+        );
 
         let mut values: Vec<Tensor<E>> = Vec::with_capacity(self.len());
         for index in 0..self.len() {
@@ -764,9 +806,12 @@ impl<E: Element> Network<E> {
     /// ordinary roots.
     ///
     /// # Panics
-    /// Panics if a root or observe does not resolve in this network.
+    /// Panics if a root or observe does not resolve in this network,
+    /// as [`Entry::given()`] documents for its givens, or if the
+    /// entry combines a given computed value with
+    /// [`Entry::backward()`].
     pub fn compile(&self, entry: Entry, numerics: Numerics) -> Plan<E> {
-        Plan::new(self, &entry.roots, &entry.observe, entry.backward, numerics)
+        Plan::new(self, &entry, numerics)
     }
 }
 

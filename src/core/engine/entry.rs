@@ -2,13 +2,16 @@ use crate::graph::{Network, Parameters, Symbol};
 use crate::{Element, Numerics, Plan, Run, Tensor};
 
 /// A function exported from a network: the declared reading — roots,
-/// observes, memory posture — that every executor takes.
+/// observes, givens, memory posture — that every executor takes.
 ///
 /// The entry names its roots (what must be computed — a loss, a
 /// logits head, recorded gradient symbols; no root is special), the
 /// extra interior values to observe (readable after a run, alongside
-/// the roots), and whether run buffers support the engine reverse
-/// scan ([`Entry::backward()`]). One network exports any number of
+/// the roots), the values a run is handed in place of computing them
+/// ([`Entry::given()`]), and whether run buffers support the engine
+/// reverse scan ([`Entry::backward()`]). Roots and observes say where
+/// the function ends; givens say where it starts, and without any it
+/// starts at the recorded inputs. One network exports any number of
 /// entries sharing its parameters — the twin pattern, said in the
 /// type system. An entry never touches the graph: recorded gradients
 /// enter as ordinary roots, produced by a visible
@@ -33,10 +36,10 @@ use crate::{Element, Numerics, Plan, Run, Tensor};
 /// under any posture, and a stored entry carries no execution
 /// choice.
 ///
-/// The three fields are the declaration itself, public to read: a
-/// display or an external tool walks them directly. The builder
-/// methods remain the construction road — [`Entry::roots()`] to
-/// open, then chained `observe` and `backward` — converting through
+/// The fields are the declaration itself, public to read: a display
+/// or an external tool walks them directly. The builder methods are
+/// the construction road — [`Entry::roots()`] to open, then chained
+/// `observe`, `given`, and `backward` — converting through
 /// `Into<Symbol>` as they go.
 ///
 /// # Examples
@@ -62,6 +65,9 @@ pub struct Entry {
     /// The interior values the caller also declared readable,
     /// alongside the roots.
     pub observe: Vec<Symbol>,
+    /// The values every run is fed in place of computing them: where
+    /// the closure stops.
+    pub given: Vec<Symbol>,
     /// Whether run buffers retain what the engine reverse scan
     /// reads.
     pub backward: bool,
@@ -74,6 +80,7 @@ impl Entry {
         Self {
             roots: roots.into_iter().map(Into::into).collect(),
             observe: Vec::new(),
+            given: Vec::new(),
             backward: false,
         }
     }
@@ -83,6 +90,106 @@ impl Entry {
     /// Repeated calls accumulate.
     pub fn observe(mut self, extra: impl IntoIterator<Item = impl Into<Symbol>>) -> Self {
         self.observe.extend(extra.into_iter().map(Into::into));
+        self
+    }
+
+    /// Declares values a run is handed in place of computing them:
+    /// the closure stops at each one, and every run feeds its payload
+    /// through the same `feeds` a recorded input takes. Repeated
+    /// calls accumulate, and a value named twice counts once.
+    ///
+    /// Roots and observes bound a run from above; a given bounds it
+    /// from below. So `entry([logits]).given([hidden])` is the
+    /// function from `hidden` to `logits`: one recording answers for
+    /// its own interior functions, where a second recording over
+    /// fresh inputs would otherwise have to name them.
+    ///
+    /// # The law
+    /// Run the entry without its givens, observing them, and feed the
+    /// values it answers to the entry with them: the results are the
+    /// same bits. That holds under
+    /// [`Numerics::Exact`](crate::Numerics::Exact) and
+    /// [`Numerics::Portable`](crate::Numerics::Portable), where a
+    /// node's bits depend on its operands' values alone; under
+    /// [`Numerics::Fast`](crate::Numerics::Fast) it holds within the
+    /// envelope, as every claim there does.
+    ///
+    /// The law speaks of the payloads the graph would have computed.
+    /// Feeding any other payload is allowed — a value computed on a
+    /// slower clock, an intervention on an activation — and the run
+    /// then answers what the rest of the graph computes from it.
+    ///
+    /// # What a given does not cut
+    /// A given replaces one value, not everything behind it. When a
+    /// value upstream of a given also reaches a result by another
+    /// path, that path is still computed from the recorded inputs.
+    /// [`Plan::nodes`](crate::Plan::nodes) lists what a plan
+    /// schedules, and a function written by
+    /// [`Plan::emit_rust`](crate::Plan::emit_rust) shows every input
+    /// it reads in its signature.
+    ///
+    /// # What may be given
+    /// A computed value or a recorded input. A given input changes in
+    /// one way: it loses its default, so a run that does not feed it
+    /// is refused. A parameter cannot be given, because its payload
+    /// already walks in with the caller's
+    /// [`Parameters`](crate::Parameters), and a leaf cannot, because
+    /// it is a recorded constant. A fed payload is held to the
+    /// recorded shape of its node.
+    ///
+    /// # Gradients
+    /// An entry that is given a computed value does not answer the
+    /// engine reverse scan: its runs refuse
+    /// [`Run::backward`](crate::Run::backward), and it cannot be
+    /// combined with [`Entry::backward()`]. That scan would stop at
+    /// the given and answer the derivative with the given held fixed,
+    /// while a gradient recorded by
+    /// [`Tape::differentiate`](crate::Tape::differentiate) carries
+    /// the paths through it, and the two are promised to agree bit
+    /// for bit.
+    ///
+    /// Recorded gradients stay ordinary roots. One is the derivative
+    /// of the function this entry computes exactly when its `wrt` is
+    /// not upstream of a given: the gradient with respect to the
+    /// given itself always qualifies. For a `wrt` upstream of a
+    /// given, the recorded gradient still includes the paths through
+    /// the given, so it is the whole graph's gradient when the given
+    /// is fed the payload the graph would have computed, and the
+    /// derivative of nothing in particular otherwise.
+    ///
+    /// # Panics
+    /// The declaration itself never panics. Interpreting or lowering
+    /// the entry panics if a given does not resolve in the network,
+    /// names a parameter or a leaf, or reaches no root and no observe
+    /// — a symbol of another expression, or a value another given
+    /// hides.
+    ///
+    /// # Examples
+    /// ```
+    /// # use topos::{Numerics, Tape};
+    /// let tape = Tape::new();
+    /// let weight = tape.parameter(2.0_f64);
+    /// let input = tape.input(3.0_f64);
+    /// let hidden = weight * input;
+    /// let output = hidden * hidden;
+    /// let (hidden, output) = (hidden.symbol(), output.symbol());
+    /// let network = tape.into_network();
+    /// let parameters = network.parameters();
+    ///
+    /// let whole = network
+    ///     .entry([output])
+    ///     .observe([hidden])
+    ///     .lower(Numerics::Exact)
+    ///     .forward(&parameters, []);
+    /// let tail = network
+    ///     .entry([output])
+    ///     .given([hidden])
+    ///     .lower(Numerics::Exact);
+    /// let run = tail.forward(&parameters, [(hidden, whole.of(hidden).clone())]);
+    /// assert_eq!(run.of(output).to_vec(), whole.of(output).to_vec());
+    /// ```
+    pub fn given(mut self, values: impl IntoIterator<Item = impl Into<Symbol>>) -> Self {
+        self.given.extend(values.into_iter().map(Into::into));
         self
     }
 
@@ -133,6 +240,13 @@ impl<'network, E: Element> BoundEntry<'network, E> {
         self
     }
 
+    /// Declares values a run is handed in place of computing them,
+    /// exactly as [`Entry::given()`].
+    pub fn given(mut self, values: impl IntoIterator<Item = impl Into<Symbol>>) -> Self {
+        self.entry = self.entry.given(values);
+        self
+    }
+
     /// Declares runs that answer engine `backward`, exactly as
     /// [`Entry::backward()`].
     pub fn backward(mut self) -> Self {
@@ -141,9 +255,10 @@ impl<'network, E: Element> BoundEntry<'network, E> {
     }
 
     /// Interprets the entry: evaluates the declared results' ancestor
-    /// closure with `feeds` bound to declared inputs for this run
-    /// only. Values outside the closure hold placeholders, and reads
-    /// of them panic — observability is declared, never inferred.
+    /// closure, down to the givens, with `feeds` bound to declared
+    /// inputs and givens for this run only. Values outside the
+    /// closure hold placeholders, and reads of them panic —
+    /// observability is declared, never inferred.
     ///
     /// This is the oracle over the declared closure, as
     /// [`Network::forward`](crate::Network::forward) is the oracle
@@ -153,7 +268,9 @@ impl<'network, E: Element> BoundEntry<'network, E> {
     ///
     /// # Panics
     /// Panics as [`Network::forward`](crate::Network::forward) panics,
-    /// or if a declared symbol does not resolve in the network.
+    /// if a declared symbol does not resolve in the network, as
+    /// [`Entry::given()`] documents for its givens, or if a given is
+    /// not fed.
     pub fn interpret(
         &self,
         parameters: &Parameters<E>,
@@ -185,7 +302,10 @@ impl<'network, E: Element> BoundEntry<'network, E> {
     ///   under.
     ///
     /// # Panics
-    /// Panics if a declared symbol does not resolve in the network.
+    /// Panics if a declared symbol does not resolve in the network,
+    /// as [`Entry::given()`] documents for its givens, or if the
+    /// entry combines a given computed value with
+    /// [`backward`](BoundEntry::backward).
     pub fn lower(&self, numerics: Numerics) -> Plan<E> {
         self.network.compile(self.entry.clone(), numerics)
     }

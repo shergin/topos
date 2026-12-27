@@ -3,6 +3,7 @@
 //! sealed spec. Everything here reads the graph tier; nothing below
 //! it depends on it.
 
+mod cut;
 mod entry;
 mod fingerprint;
 mod pattern;

@@ -141,6 +141,23 @@ impl<Data> SlotStore<Data> {
 }
 
 impl<T: Clone> SlotStore<T> {
+    /// Returns a store with these slots and one more per `(node,
+    /// payload)` row, in row order.
+    ///
+    /// It is the input store of a plan that was given computed
+    /// values: each of them gets a slot after the recorded ones. The
+    /// added nodes arrive in declaration order, not recording order,
+    /// so the result answers payload reads by slot and must not be
+    /// asked [`slot_of`](Self::slot_of).
+    pub(crate) fn extended(&self, rows: impl IntoIterator<Item = (ValueId, T)>) -> Self {
+        let mut extended = self.clone();
+        for (node, payload) in rows {
+            extended.nodes.push(node);
+            extended.payloads.push(payload);
+        }
+        extended
+    }
+
     /// Returns `defaults` with `bindings` overlaid: the shared
     /// feed-overlay of the interpreter and the plan, sharing the
     /// default store untouched when nothing is bound.

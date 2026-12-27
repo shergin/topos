@@ -11,9 +11,10 @@ use crate::graph::{
     Adjoints, Field, Gradients, Kinship, Network, Origin, Parameters, SlotStore, Structure, Symbol,
     ValueId,
 };
-use crate::op::{Op, SlotId};
+use crate::op::Op;
 
 use super::Entry;
+use super::cut::{Cut, assert_reached, bind_feeds};
 
 // Entry-time thread-safety contract; the anchor rationale is documented
 // in `network.rs`.
@@ -38,6 +39,10 @@ pub(crate) enum Provenance {
     /// declared targets was computed; every slot outside it holds a
     /// placeholder.
     Sliced { computed: Vec<bool> },
+    /// Target-sliced interpreter run of an entry that was given a
+    /// computed value: the closure stops at the givens, and so would
+    /// a reverse scan, so `backward` is refused.
+    Given { computed: Vec<bool> },
     /// Forward-only plan run: only the keep-set answers reads, and
     /// `backward` is refused — the liveness pass freed the buffers
     /// it would need.
@@ -53,18 +58,34 @@ impl Provenance {
     fn mask(&self) -> Option<&[bool]> {
         match self {
             Provenance::Complete => None,
-            Provenance::Sliced { computed } => Some(computed),
+            Provenance::Sliced { computed } | Provenance::Given { computed } => Some(computed),
             Provenance::Observed { readable } | Provenance::Training { readable, .. } => {
                 Some(readable)
             }
         }
     }
 
-    /// Returns whether runs of this posture may differentiate: only a
-    /// forward-only plan run refuses, because its liveness pass freed
-    /// the forward values the derivative rules read.
-    fn differentiable(&self) -> bool {
-        !matches!(self, Provenance::Observed { .. })
+    /// Returns why runs of this posture refuse `backward`, or `None`
+    /// if they may differentiate. A forward-only plan run refuses
+    /// because its liveness pass freed the forward values the
+    /// derivative rules read. A run that was given a computed value
+    /// refuses because its structure stops at the given: the scan
+    /// would answer the derivative with the given held fixed, where a
+    /// recorded gradient carries the paths through it, and the two
+    /// are promised to agree.
+    fn refusal(&self) -> Option<&'static str> {
+        match self {
+            Provenance::Complete | Provenance::Sliced { .. } | Provenance::Training { .. } => None,
+            Provenance::Observed { .. } => Some(
+                "this run came from a forward-only plan, whose liveness pass freed \
+                 the buffers backward reads; compile with `Entry::backward` to differentiate",
+            ),
+            Provenance::Given { .. } => Some(
+                "this run was given a computed value, so a reverse scan would stop there \
+                 and answer the derivative with it held fixed; record the gradient with \
+                 `Tape::differentiate` and declare it a root",
+            ),
+        }
     }
 }
 
@@ -250,7 +271,9 @@ impl<E: Element> Run<E> {
     /// # Panics
     /// Panics if `output` is not a scalar, belongs to a different
     /// network, was allocated after this run, or was skipped by a
-    /// target-sliced run.
+    /// target-sliced run; if the run came from a forward-only plan;
+    /// or if its entry was given a computed value
+    /// ([`Entry::given()`](crate::Entry::given())).
     pub fn backward(&self, output: Symbol) -> Gradients<E> {
         let output_index = self.locate(output);
         let values = self.field.payloads();
@@ -261,11 +284,9 @@ impl<E: Element> Run<E> {
             self.computed(output_index),
             "value was not computed by this target-sliced run; add it to the targets"
         );
-        assert!(
-            self.provenance.differentiable(),
-            "this run came from a forward-only plan, whose liveness pass freed \
-             the buffers backward reads; compile with `Entry::backward` to differentiate"
-        );
+        if let Some(refusal) = self.provenance.refusal() {
+            panic!("{refusal}");
+        }
         assert_eq!(
             values[output_index].shape().rank(),
             0,
@@ -381,7 +402,29 @@ impl<E: Element> Network<E> {
         parameters: &Parameters<E>,
         feeds: impl IntoIterator<Item = (Symbol, Tensor<E>)>,
     ) -> Run<E> {
-        self.run(parameters, None, feeds)
+        self.assert_covering(parameters);
+        let structure = self.structure();
+        let inputs = bind_feeds(
+            structure,
+            self.kinship(),
+            STRANGER,
+            self.inputs(),
+            &[],
+            feeds,
+        );
+        let values = replay(structure, parameters, &inputs, None);
+        Run::new(
+            structure.clone(),
+            self.origin(),
+            values,
+            Provenance::Complete,
+            Numerics::Exact,
+        )
+    }
+
+    /// Returns the kinship check of a run over this network.
+    fn kinship(&self) -> Kinship {
+        Kinship::over(self.origin(), self.len())
     }
 
     /// Panics unless `parameters` was born from this network's exact
@@ -413,6 +456,10 @@ impl<E: Element> Network<E> {
     /// expression entirely — the first rung of the lowering ladder,
     /// applied without any plan object.
     ///
+    /// The scan reads the same cut columns a plan of the entry would,
+    /// so the closure stops at the entry's givens here too and the
+    /// oracle covers a function that starts inside the graph.
+    ///
     /// Like `forward` it is the oracle, so it takes no posture and
     /// runs under [`Numerics::Exact`].
     pub(crate) fn interpret_entry(
@@ -421,114 +468,96 @@ impl<E: Element> Network<E> {
         parameters: &Parameters<E>,
         feeds: impl IntoIterator<Item = (Symbol, Tensor<E>)>,
     ) -> Run<E> {
-        let targets: Vec<ValueId> = entry
+        self.assert_covering(parameters);
+        let Cut {
+            structure,
+            inputs,
+            givens,
+            interior,
+        } = Cut::new(self, &entry.given);
+        let targets = entry
             .roots
             .iter()
             .chain(&entry.observe)
-            .map(|&target| self.locate(target))
-            .collect();
-        self.run(parameters, Some(targets), feeds)
-    }
-
-    /// Returns the input slot behind `id`, or `None` if the node is
-    /// not an input.
-    fn input_slot(&self, id: ValueId) -> Option<SlotId> {
-        match self
-            .structure()
-            .ops
-            .get(id.index())
-            .expect("`ValueId` is in bounds for its network")
-        {
-            Op::Input(input) => Some(input.0),
-            _ => None,
-        }
-    }
-
-    /// Replays the recording: the shared body of `forward` (every
-    /// node) and `interpret` (the targets' ancestor closure).
-    ///
-    /// The interpreter is the oracle, so it takes no posture: the
-    /// scan runs under [`Numerics::Exact`] by construction.
-    fn run(
-        &self,
-        parameters: &Parameters<E>,
-        targets: Option<Vec<ValueId>>,
-        feeds: impl IntoIterator<Item = (Symbol, Tensor<E>)>,
-    ) -> Run<E> {
-        self.assert_covering(parameters);
-        // The exact posture holds for the whole scan and the run
-        // records it, so `backward` differentiates exactly too.
-        let _numerics = NumericsScope::enter(Numerics::Exact);
-        let mut bindings = Vec::new();
-        for (symbol, payload) in feeds {
-            let id = self.locate(symbol);
-            let slot = self.input_slot(id).expect("only inputs can be fed");
-            let declared = self
-                .structure()
-                .shapes
-                .get(id.index())
-                .expect("shapes cover the network");
-            assert_eq!(
-                &payload.shape(),
-                declared,
-                "fed payload must match the input's recorded shape"
-            );
-            bindings.push((slot, payload));
-        }
-        let inputs = SlotStore::overlaid(self.inputs(), bindings);
-
-        let structure = self.structure();
-        let computed = targets.map(|targets| structure.ancestors(targets));
-        let mut values = Vec::with_capacity(structure.len());
-        for (index, (op, links)) in structure
-            .ops
-            .iter()
-            .zip(structure.operands.iter())
-            .enumerate()
-        {
-            let skipped = matches!(&computed, Some(wanted) if !wanted[index]);
-            let value = if skipped {
-                // A shape-correct, non-allocating zero: never read back
-                // (`of` checks the computed set), but shaped so that
-                // gradient buffers stay coherent.
-                let shape = structure
-                    .shapes
-                    .get(index)
-                    .expect("shapes cover the network")
-                    .clone();
-                Tensor::counted(shape, 0)
-            } else {
-                let operands: SmallVec<[&Tensor<E>; 2]> = links
-                    .as_slice()
-                    .iter()
-                    .map(|link| &values[link.index()])
-                    .collect();
-                let value = op.forward(&operands, parameters.payloads(), inputs.payloads());
-                // The recorded shape is the type of this node; a payload
-                // whose rule answers a different shape has broken the
-                // operation contract at exactly this producing node.
-                debug_assert_eq!(
-                    value.shape(),
-                    *structure
-                        .shapes
-                        .get(index)
-                        .expect("shapes cover the network"),
-                    "operation output shape disagrees with the recorded shape at node {index}"
-                );
-                value
-            };
-            values.push(value);
-        }
-        let provenance = match computed {
-            Some(computed) => Provenance::Sliced { computed },
-            None => Provenance::Complete,
+            .map(|&target| self.locate(target));
+        let computed = structure.ancestors(targets);
+        assert_reached(&givens, &computed);
+        let inputs = bind_feeds(
+            &structure,
+            self.kinship(),
+            STRANGER,
+            &inputs,
+            &givens,
+            feeds,
+        );
+        let values = replay(&structure, parameters, &inputs, Some(&computed));
+        let provenance = if interior {
+            Provenance::Given { computed }
+        } else {
+            Provenance::Sliced { computed }
         };
         Run::new(
-            structure.clone(),
+            structure,
             self.origin(),
             values,
             provenance,
             Numerics::Exact,
         )
     }
+}
+
+/// The coverage wording of a feed that names a node past the network.
+const STRANGER: &str = "symbol is not allocated in this network";
+
+/// Replays `structure` in allocation order: the shared body of
+/// `forward` (every node) and `interpret` (the nodes `computed`
+/// marks), answering one payload per node.
+///
+/// A node outside `computed` holds a shape-correct, non-allocating
+/// zero: never read back, because `of` checks the computed set, but
+/// shaped so that gradient buffers stay coherent.
+///
+/// The interpreter is the oracle, so it takes no posture: the scan
+/// runs under [`Numerics::Exact`] by construction.
+fn replay<E: Element>(
+    structure: &Structure<Tensor<E>>,
+    parameters: &Parameters<E>,
+    inputs: &SlotStore<Tensor<E>>,
+    computed: Option<&[bool]>,
+) -> Vec<Tensor<E>> {
+    let _numerics = NumericsScope::enter(Numerics::Exact);
+    let mut values: Vec<Tensor<E>> = Vec::with_capacity(structure.len());
+    for (index, (op, links)) in structure
+        .ops
+        .iter()
+        .zip(structure.operands.iter())
+        .enumerate()
+    {
+        let shape = structure
+            .shapes
+            .get(index)
+            .expect("shapes cover the columns");
+        if matches!(computed, Some(computed) if !computed[index]) {
+            values.push(Tensor::counted(shape.clone(), 0));
+            continue;
+        }
+        let value = {
+            let operands: SmallVec<[&Tensor<E>; 2]> = links
+                .as_slice()
+                .iter()
+                .map(|link| &values[link.index()])
+                .collect();
+            op.forward(&operands, parameters.payloads(), inputs.payloads())
+        };
+        // The recorded shape is the type of this node; a payload
+        // whose rule answers a different shape has broken the
+        // operation contract at exactly this producing node.
+        debug_assert_eq!(
+            value.shape(),
+            *shape,
+            "operation output shape disagrees with the recorded shape at node {index}"
+        );
+        values.push(value);
+    }
+    values
 }
