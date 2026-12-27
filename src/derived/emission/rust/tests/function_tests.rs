@@ -1872,3 +1872,74 @@ fn a_name_given_to_two_inputs_is_refused() {
     let (plan, [x, _, y, _]) = two_input_plan();
     let _ = plan.emit_rust("forward", [(x, "bid"), (y, "bid")]);
 }
+
+#[test]
+fn a_given_value_is_an_argument_and_nothing_upstream_of_it_is_written() {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let first = tape.parameter(Tensor::new([3, 4], [0.0; 12]));
+    let second = tape.parameter(Tensor::new([4, 5], [0.0; 20]));
+    let hidden = x.matmul(first).tanh();
+    let output = hidden.matmul(second).symbol();
+    let hidden = hidden.symbol();
+    let network = tape.into_network();
+    let slice = network
+        .entry([output])
+        .given([hidden])
+        .lower(Numerics::Exact);
+    let text = emitted_with(&slice, &[(hidden, "hidden")]);
+
+    assert!(text.contains("/// - `hidden`: node 4, shaped `[2, 4]`.\n"));
+    assert!(text.contains(
+        "    sources: &topos::Sources<E>,\n    \
+         hidden: &[E; 8],\n\
+         ) -> [E; 10] {\n    \
+         let input_4 = hidden;\n"
+    ));
+    for node in slice.nodes() {
+        assert!(text.contains(&format!("    // {}\n", node.spec_line())));
+    }
+    // The input, the first weights, and the first product are upstream
+    // of the given.
+    for node in network
+        .nodes()
+        .filter(|node| [0, 1, 3].contains(&node.symbol().index()))
+    {
+        assert!(!text.contains(&node.spec_line()));
+    }
+    assert!(!text.contains("tanh"));
+    assert!(!text.contains("input_0"));
+}
+
+#[test]
+fn a_slice_emits_the_text_of_the_same_function_recorded_over_an_input() {
+    // The run suite proves functions over recorded inputs bit for bit,
+    // so equal text carries that proof to a slice.
+    let head = |tape: &Tape<f64>, cut: bool| {
+        let weights = tape.parameter(Tensor::new([3, 4], [0.5; 12]));
+        let x = tape.input(Tensor::new([2, 3], [0.0; 6]));
+        let hidden = if cut {
+            x.exp()
+        } else {
+            tape.input(Tensor::new([2, 3], [0.0; 6]))
+        };
+        let output = (hidden.matmul(weights).tanh() + hidden.matmul(weights)).symbol();
+        (hidden.symbol(), output)
+    };
+    for numerics in [Numerics::Exact, Numerics::Portable] {
+        let tape = Tape::new();
+        let (hidden, output) = head(&tape, true);
+        let network = tape.into_network();
+        let slice = network.entry([output]).given([hidden]).lower(numerics);
+
+        let tape = Tape::new();
+        let (input, output) = head(&tape, false);
+        let network = tape.into_network();
+        let recorded = network.entry([output]).lower(numerics);
+
+        assert_eq!(
+            emitted_with(&slice, &[(hidden, "hidden")]),
+            emitted_with(&recorded, &[(input, "hidden")])
+        );
+    }
+}

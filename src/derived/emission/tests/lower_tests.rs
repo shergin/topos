@@ -777,6 +777,45 @@ fn fused_plans_raise_to_convolution() {
     assert!(!module.contains("stablehlo.pad "), "{module}");
 }
 
+/// Builds a slice that starts at a computed value: the given crosses
+/// the boundary as an argument, after the parameter it is used with.
+fn given_case() -> Case {
+    let tape = Tape::new();
+    let first = tape.parameter(Tensor::new([3, 2], [0.5_f32, -1.0, 0.25, 0.75, -0.5, 1.5]));
+    let second = Tensor::new([2, 2], [1.0_f32, -2.0, 0.5, 1.25]);
+    let second_value = tape.parameter(second.clone());
+    let x = tape.input(Tensor::new([2, 3], [0.1_f32, 0.2, 0.3, -0.4, -0.5, -0.6]));
+    let hidden = x.matmul(first).tanh();
+    let output = (hidden.matmul(second_value) + hidden).symbol();
+    let hidden = hidden.symbol();
+    let network = tape.into_network();
+    let plan = network.compile(Entry::roots([output]).given([hidden]), Numerics::Exact);
+    let payload = Tensor::new([2, 2], [0.5_f32, -0.75, 0.125, 0.875]);
+    let run = plan.forward(&network.parameters(), [(hidden, payload.clone())]);
+    Case {
+        name: "given",
+        tolerance: 1e-4,
+        module: plan.emit_stablehlo().expect("the plan emits"),
+        arguments: vec![second, payload],
+        expected: vec![run.of(output).to_vec()],
+    }
+}
+
+#[test]
+fn a_given_value_is_an_argument_and_nothing_upstream_of_it_is_emitted() {
+    // The whole module: the first weights, the input, the first
+    // product, and the tanh of the recording are all absent.
+    let expected = r#"module @topos {
+  func.func @main(%arg0: tensor<2x2xf32>, %arg1: tensor<2x2xf32>) -> (tensor<2x2xf32>) {
+    %v5 = stablehlo.dot_general %arg1, %arg0, contracting_dims = [1] x [0] : (tensor<2x2xf32>, tensor<2x2xf32>) -> tensor<2x2xf32>
+    %v6 = stablehlo.add %v5, %arg1 : tensor<2x2xf32>
+    return %v6 : tensor<2x2xf32>
+  }
+}
+"#;
+    assert_eq!(given_case().module, expected);
+}
+
 /// Returns an external command from `variable`, or the named binary
 /// when it is on the path, or `None`: the conformance tests pass
 /// vacuously without their toolchain.
@@ -873,6 +912,7 @@ fn emitted_modules_parse_through_the_toolchain() {
         batch_norm_training_case(),
         batch_norm_inference_case(),
         bf16_case(),
+        given_case(),
     ] {
         let path = temp_file(&format!("parse-{}.mlir", case.name), &case.module);
         let output = Command::new(&command[0])
@@ -942,6 +982,7 @@ fn emitted_modules_execute_within_the_oracle_envelope() {
         // batch_norm operations yet (openxla/stablehlo#1571). The
         // XLA-backed `run-stablehlo-xla.py` evaluator executes them.
         bf16_case(),
+        given_case(),
     ] {
         let module_path = temp_file(&format!("eval-{}.mlir", case.name), &case.module);
         let lines: Vec<String> = case.arguments.iter().map(evaluator_line).collect();
