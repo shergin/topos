@@ -6,7 +6,7 @@ use super::html;
 use crate::{BoundEntry, Element, Entry, Symbol};
 
 impl Entry {
-    /// Renders the declared reading: roots, observes, memory
+    /// Renders the declared reading: roots, observes, givens, memory
     /// posture.
     pub fn to_html(&self, theme: Theme) -> String {
         html::card(
@@ -28,23 +28,29 @@ impl Entry {
     fn summary(&self) -> String {
         let roots = self.roots.len();
         let observes = self.observe.len();
-        format!("entry  \u{b7}  {roots} roots  \u{b7}  {observes} observes")
+        let given = self.given.len();
+        format!("entry  \u{b7}  {roots} roots  \u{b7}  {observes} observes  \u{b7}  {given} given")
     }
 
     fn body_text(&self) -> String {
         let roots = list_symbols(&self.roots);
-        let observes = if self.observe.is_empty() {
-            "(none)".to_string()
-        } else {
-            list_symbols(&self.observe)
-        };
+        let observes = list_or_none(&self.observe);
+        let given = list_or_none(&self.given);
         let memory = if self.backward {
             "retain for backward"
         } else {
             "forward-only"
         };
-        format!("roots     {roots}\nobserves  {observes}\nmemory    {memory}")
+        format!("roots     {roots}\nobserves  {observes}\ngiven     {given}\nmemory    {memory}")
     }
+}
+
+/// Lists `symbols`, or says that the declaration names none.
+fn list_or_none(symbols: &[Symbol]) -> String {
+    if symbols.is_empty() {
+        return "(none)".to_string();
+    }
+    list_symbols(symbols)
 }
 
 fn list_symbols(symbols: &[Symbol]) -> String {
