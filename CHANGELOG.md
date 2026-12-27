@@ -12,6 +12,12 @@ The format is based on [Keep a Changelog], and this project adheres to
 - The `gpt2-emitted` example runs GPT-2 (124M) as emitted Rust
   functions and times them against the interpreted plan.
 
+### Changed
+
+- The `cow_vec` dependency moves from 1.4 to 2.1, which allocates
+  without a lock and has no dependencies of its own, so `typed-arena`
+  leaves the tree.
+
 ## [0.14.1] - 2026-12-24
 
 ### Changed

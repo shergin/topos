@@ -51,7 +51,7 @@ bench = false
 codegen-units = 1
 
 [dependencies]
-cow_vec = "1.4"
+cow_vec = "2.1"
 libm = "0.2"
 malevich = { version = "1.15.0", features = ["evcxr"], optional = true }
 matrixmultiply = { version = "0.3.11", optional = true }

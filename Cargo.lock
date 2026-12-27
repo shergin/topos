@@ -135,12 +135,9 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
 name = "cow_vec"
-version = "1.4.0"
+version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "277f634e9612422239e1a63ffb18db0cc4976d6f4013760b37990a78aa22bc93"
-dependencies = [
- "typed-arena",
-]
+checksum = "30db06544225b867ef1df920f8ecf9a874f474b2bea92f8a42a333a80968956d"
 
 [[package]]
 name = "criterion"
@@ -712,12 +709,6 @@ dependencies = [
  "topos",
  "topos-plates",
 ]
-
-[[package]]
-name = "typed-arena"
-version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6af6ae20167a9ece4bcb41af5b80f8a1f1df981f6391189ce00fd257af04126a"
 
 [[package]]
 name = "unicase"
