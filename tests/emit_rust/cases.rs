@@ -3,8 +3,8 @@
 //!
 //! Every builder records a fresh tape and returns the sealed network
 //! with the symbols a run needs: the inputs in recording order (the
-//! order the emitted function takes them), then the roots and the
-//! observes of the entry (the order it returns them). Builders are
+//! order the emitted function takes them), the givens, then the roots
+//! and the observes of the entry (the order it returns them). Builders are
 //! generic over the element and build every literal from `f32` values
 //! that are exact in both `f32` and `f64`, so one emitted text serves
 //! both element types.
@@ -22,6 +22,9 @@ pub struct Case<E> {
     /// The inputs fed as selections, which the emitted function takes
     /// as row indices.
     pub selections: Vec<Symbol>,
+    /// The computed values the entry is given, which the emitted
+    /// function takes as arguments beside the inputs it still reads.
+    pub givens: Vec<Symbol>,
     /// The entry's roots.
     pub roots: Vec<Symbol>,
     /// The entry's observes, returned after the roots.
@@ -34,12 +37,13 @@ pub struct Case<E> {
 }
 
 impl<E: Element> Case<E> {
-    /// Lowers the case's entry, its roots then its observes, under
-    /// `numerics`.
+    /// Lowers the case's entry, its roots then its observes, starting
+    /// at its givens, under `numerics`.
     pub fn plan(&self, numerics: Numerics) -> Plan<E> {
         self.network
             .entry(self.roots.iter().copied())
             .observe(self.observes.iter().copied())
+            .given(self.givens.iter().copied())
             .lower(numerics)
     }
 
@@ -107,6 +111,7 @@ pub fn mlp_relu<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs: vec![input],
         selections: Vec::new(),
+        givens: Vec::new(),
         roots: vec![output],
         observes: Vec::new(),
         loss: None,
@@ -132,6 +137,7 @@ pub fn mlp_tanh_batch<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs: vec![input],
         selections: Vec::new(),
+        givens: Vec::new(),
         roots: vec![output],
         observes: vec![hidden],
         loss: None,
@@ -172,6 +178,7 @@ pub fn elementwise<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes,
         loss: None,
@@ -224,6 +231,7 @@ pub fn views<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes,
         loss: None,
@@ -245,6 +253,7 @@ pub fn inputs_only<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: None,
@@ -268,6 +277,7 @@ pub fn scalars<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes,
         loss: None,
@@ -290,6 +300,7 @@ pub fn wide<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: None,
@@ -327,6 +338,7 @@ pub fn training<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: Some(loss),
@@ -366,6 +378,7 @@ pub fn reductions<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes,
         loss: None,
@@ -389,6 +402,7 @@ pub fn convolution<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes,
         loss: None,
@@ -409,6 +423,7 @@ pub fn convolution_strided<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: None,
@@ -436,6 +451,7 @@ pub fn batched<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes,
         loss: None,
@@ -486,6 +502,7 @@ pub fn heads<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: Some(loss),
@@ -523,6 +540,7 @@ pub fn embedding<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections,
+        givens: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: Some(loss),
@@ -558,6 +576,7 @@ pub fn lookups<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections,
+        givens: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: None,
@@ -604,6 +623,7 @@ pub fn folds<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: Some(loss),
@@ -651,6 +671,7 @@ pub fn degenerate<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs,
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: None,
@@ -718,6 +739,7 @@ pub fn degenerate_lookups<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs: Vec::new(),
         selections: Vec::new(),
+        givens: Vec::new(),
         roots,
         observes: Vec::new(),
         loss: None,
@@ -746,8 +768,37 @@ pub fn named<E: Literal>() -> Case<E> {
         network: tape.into_network(),
         inputs: vec![tokens, offsets],
         selections: vec![tokens],
+        givens: Vec::new(),
         roots,
         observes,
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// The second layer of a two-layer perceptron with a gated skip from
+/// the input, sliced out of the whole recording at the hidden
+/// activation: the function takes the activation and, because the
+/// skip still reads it, the input, and packs only the parameters
+/// below the cut.
+pub fn sliced<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let input = tape.input(ramp::<E>(&[3, 4], 1, 8.0));
+    let encoder = tape.parameter(ramp::<E>(&[4, 6], 2, 16.0));
+    let decoder = tape.parameter(ramp::<E>(&[6, 4], 3, 16.0));
+    let gate = tape.parameter(ramp::<E>(&[3, 4], 4, 16.0));
+    let hidden = input.matmul(encoder).tanh();
+    let mixed = hidden.matmul(decoder) + input * gate;
+    let output = mixed.tanh();
+    let (input, hidden) = (input.symbol(), hidden.symbol());
+    let (output, mixed) = (output.symbol(), mixed.symbol());
+    Case {
+        network: tape.into_network(),
+        inputs: vec![input],
+        selections: Vec::new(),
+        givens: vec![hidden],
+        roots: vec![output],
+        observes: vec![mixed],
         loss: None,
         gradients: Vec::new(),
     }

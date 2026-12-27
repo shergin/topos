@@ -9,6 +9,8 @@
 
 #[path = "emit_rust/cases.rs"]
 mod cases;
+#[path = "emit_rust/catalog.rs"]
+mod catalog;
 
 use std::env;
 use std::fs;
@@ -18,31 +20,7 @@ use std::process::Command;
 use topos::{EmitError, MapOperation, Network, Numerics, Opcode, OutDirError, Plan, Symbol, Tape};
 
 use cases::{Case, Literal};
-
-/// Every case, by the name of its emitted function and file.
-fn catalog<E: Literal>() -> Vec<(&'static str, Case<E>)> {
-    vec![
-        ("mlp_relu", cases::mlp_relu()),
-        ("mlp_tanh_batch", cases::mlp_tanh_batch()),
-        ("elementwise", cases::elementwise()),
-        ("views", cases::views()),
-        ("inputs_only", cases::inputs_only()),
-        ("scalars", cases::scalars()),
-        ("wide", cases::wide()),
-        ("training", cases::training()),
-        ("reductions", cases::reductions()),
-        ("convolution", cases::convolution()),
-        ("convolution_strided", cases::convolution_strided()),
-        ("batched", cases::batched()),
-        ("heads", cases::heads()),
-        ("embedding", cases::embedding()),
-        ("lookups", cases::lookups()),
-        ("folds", cases::folds()),
-        ("degenerate", cases::degenerate()),
-        ("degenerate_lookups", cases::degenerate_lookups()),
-        ("named", cases::named()),
-    ]
-}
+use catalog::catalog;
 
 /// Returns the names the function of the case `name` gives its
 /// arguments. Every case but `named` keeps the generated ones.
@@ -309,6 +287,10 @@ fn emitted_signature_follows_the_entry() {
             } else {
                 format!("{argument_name}: &[E; {}],", volume(input))
             };
+            assert!(text.contains(&argument), "{name}: no argument `{argument}`");
+        }
+        for &given in &case.givens {
+            let argument = format!("input_{}: &[E; {}],", given.index(), volume(given));
             assert!(text.contains(&argument), "{name}: no argument `{argument}`");
         }
         let arrays: Vec<String> = case

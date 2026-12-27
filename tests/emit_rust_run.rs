@@ -16,6 +16,10 @@
 //! that read the initials instead of its sources would differ. Cases
 //! run in `f64` and in `f32`, because one emitted text serves both.
 //!
+//! The `sliced` case is a function that starts at a computed value. It
+//! is handed what a run of the whole recording computed there, and
+//! must return the bits of that same run.
+//!
 //! The target also installs a counting global allocator, which is
 //! what lets it prove that a call allocates nothing.
 
@@ -150,6 +154,14 @@ mod emitted {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/emitted/named_portable.rs"
     ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/sliced.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/sliced_portable.rs"
+    ));
 }
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -157,7 +169,7 @@ use std::array;
 use std::cell::Cell;
 use std::hint::black_box;
 
-use topos::{Parameters, Plan, Sources, Tensor};
+use topos::{Numerics, Parameters, Plan, Sources, Tensor};
 
 use cases::{Case, Literal};
 
@@ -852,6 +864,52 @@ fn named_runs<E: Bits>(
     });
 }
 
+/// Runs `function`, emitted from the `sliced` plan under `numerics`,
+/// over every parameter set and every feed, handing it the value the
+/// whole plan computes at the given, and asserts that it returns the
+/// whole plan's bits.
+///
+/// The whole plan is the same results lowered without the given, so
+/// this is the law of `Entry::given` with compiled code as the slice.
+fn sliced_runs<E: Bits>(
+    numerics: Numerics,
+    function: impl Fn(&Sources<E>, &[E; 12], &[E; 18]) -> ([E; 12], [E; 12]),
+) {
+    let case = cases::sliced::<E>();
+    let (input, given) = (case.inputs[0], case.givens[0]);
+    let slice = case.plan(numerics);
+    let whole = case
+        .network
+        .entry(case.results())
+        .observe([given])
+        .lower(numerics);
+    for (set, parameters) in parameter_sets(&case).iter().enumerate() {
+        let sources = slice.sources(parameters);
+        for feed in 0..FEEDS {
+            let elements = self::feed::<E, 12>(feed, 0);
+            let fed = || [(input, Tensor::new([3, 4], elements))];
+            let run = whole.forward(parameters, fed());
+            let handed: [E; 18] = run
+                .of(given)
+                .to_vec()
+                .try_into()
+                .expect("the given holds 18 elements");
+            let returned = arrays!(function(&sources, &elements, &handed); 0, 1);
+            let oracle = case.network.forward(parameters, fed());
+            for (position, (symbol, actual)) in
+                case.results().into_iter().zip(&returned).enumerate()
+            {
+                let subject =
+                    format!("sliced, parameter set {set}, feed {feed}, result {position}");
+                assert_bitwise(&subject, "the whole plan", run.of(symbol), actual);
+                if numerics == Numerics::Exact {
+                    assert_bitwise(&subject, "the interpreter", oracle.of(symbol), actual);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn mlp_relu_conforms_in_f64() {
     mlp_relu_runs::<f64>(Oracle::Exact, emitted::mlp_relu);
@@ -1288,6 +1346,26 @@ fn named_portable_matches_the_portable_run_in_f32() {
 #[test]
 fn named_portable_stays_near_the_interpreter_in_f32() {
     named_runs::<f32>(Oracle::Near { bound: 1.0 }, emitted::named_portable);
+}
+
+#[test]
+fn an_emitted_slice_answers_the_whole_plan_in_f64() {
+    sliced_runs::<f64>(Numerics::Exact, emitted::sliced);
+}
+
+#[test]
+fn an_emitted_slice_answers_the_whole_plan_in_f32() {
+    sliced_runs::<f32>(Numerics::Exact, emitted::sliced);
+}
+
+#[test]
+fn a_portable_emitted_slice_answers_the_whole_portable_plan_in_f64() {
+    sliced_runs::<f64>(Numerics::Portable, emitted::sliced_portable);
+}
+
+#[test]
+fn a_portable_emitted_slice_answers_the_whole_portable_plan_in_f32() {
+    sliced_runs::<f32>(Numerics::Portable, emitted::sliced_portable);
 }
 
 #[test]
