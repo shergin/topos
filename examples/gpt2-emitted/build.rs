@@ -44,6 +44,9 @@ fn main() {
             ],
         )
         .expect(expectation);
+    // The list also sets the order of the arguments. `keys` and
+    // `values` have one type, so a call that swapped them would still
+    // compile.
     step.layer_plan(0)
         .emit_rust_to_out_dir(
             "block",

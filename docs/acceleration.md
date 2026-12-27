@@ -280,11 +280,14 @@ let text = plan.emit_rust("signal", [(features, "features")])?;
 ```
 
 Each pair is an input of the plan and the name its argument takes in
-the signature, in lower snake case. An input you do not name is
-called `input_N`, after its node number, and `[]` names none. The
-arguments come in the plan's order, whatever the order of the list.
-A name changes the signature and adds one line that binds it
-(`let input_0 = features;`); the rest of the body is the same text.
+the signature, in lower snake case. The arguments come in the order
+of the list, after `sources`. An input you do not name is called
+`input_N`, after its node number, and follows the named ones in the
+plan's order; `[]` names none. Name every input when there are
+several: a call is positional, and two arguments of one shape that
+trade places still compile. The list changes the signature and adds
+one line per name that binds it (`let input_0 = features;`); the rest
+of the body is the same text.
 
 There are two roads from there to a served function.
 
@@ -346,8 +349,8 @@ A checked-in file left stale by a change to the model's structure is
 caught rather than misread: the function states the plan's
 `Fingerprint`, and `Sources::of` panics at the first call if the
 block came from a plan of another structure. The fingerprint does
-not cover the posture or the argument names. A test that writes the
-text again and compares covers those too:
+not cover the posture or the names and order of the arguments. A test
+that writes the text again and compares covers those too:
 
 ```rust
 use std::env;

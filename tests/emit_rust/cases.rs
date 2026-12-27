@@ -776,6 +776,29 @@ pub fn named<E: Literal>() -> Case<E> {
     }
 }
 
+/// A weighted difference of two inputs of one shape, whose arguments
+/// the text target lists in the reverse of schedule order. A
+/// difference tells its operands apart, so a call that swapped them
+/// would compile and return other bits.
+pub fn reordered<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let minuend = tape.input(ramp::<E>(&[2, 3], 1, 8.0));
+    let subtrahend = tape.input(ramp::<E>(&[2, 3], 2, 8.0));
+    let weights = tape.parameter(ramp::<E>(&[2, 3], 3, 8.0));
+    let output = ((minuend - subtrahend) * weights).symbol();
+    let inputs = vec![minuend.symbol(), subtrahend.symbol()];
+    Case {
+        network: tape.into_network(),
+        inputs,
+        selections: Vec::new(),
+        givens: Vec::new(),
+        roots: vec![output],
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
 /// The second layer of a two-layer perceptron with a gated skip from
 /// the input, sliced out of the whole recording at the hidden
 /// activation: the function takes the activation and, because the

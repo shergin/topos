@@ -38,6 +38,15 @@ The format is based on [Keep a Changelog], and this project adheres to
 - `Entry` has a new public field, `given`. Code that builds an `Entry`
   by its fields must name it; code that starts from `Entry::roots` or
   `Network::entry` is unaffected.
+- The `arguments` list of `Plan::emit_rust` and
+  `Plan::emit_rust_to_out_dir` now sets the order of the emitted
+  function's arguments, where it used to name them only: the named
+  inputs come first, in the order of the list, then the unnamed ones
+  in schedule order. A call is positional, and two arguments of one
+  shape that trade places still compile, so the order is the caller's
+  to declare. An emitted function whose list was not already in
+  schedule order changes its signature when it is written again, and
+  its calls must follow; the body is the same text.
 - The panic for feeding a value that is not an input now says how to
   feed one: "only inputs can be fed; an interior value is fed once an
   entry declares it `given`".

@@ -49,8 +49,8 @@ impl<E: Element> Plan<E> {
     ///
     /// # Parameters
     /// - `name`: The name of the function, and of its file.
-    /// - `arguments`: The names of the function's arguments, as
-    ///   [`Plan::emit_rust`] takes them.
+    /// - `arguments`: The function's arguments after `sources`, by
+    ///   name and in order, as [`Plan::emit_rust`] takes them.
     ///
     /// # Returns
     /// The path of the file written.

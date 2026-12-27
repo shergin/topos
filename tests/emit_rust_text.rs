@@ -23,16 +23,16 @@ use cases::{Case, Literal};
 use catalog::catalog;
 
 /// Returns the names the function of the case `name` gives its
-/// arguments. Every case but `named` keeps the generated ones.
+/// arguments, in the order its signature lists them. Every case but
+/// `named` and `reordered` keeps the generated names and the schedule
+/// order, and only `reordered` leaves that order.
 fn arguments<E: Literal>(name: &str, case: &Case<E>) -> Vec<(Symbol, &'static str)> {
-    if name != "named" {
-        return Vec::new();
+    let inputs = case.inputs.iter().copied();
+    match name {
+        "named" => inputs.zip(["indices", "total"]).collect(),
+        "reordered" => inputs.zip(["minuend", "subtrahend"]).rev().collect(),
+        _ => Vec::new(),
     }
-    case.inputs
-        .iter()
-        .copied()
-        .zip(["indices", "total"])
-        .collect()
 }
 
 /// Returns the path of the checked-in file for the function `name`.

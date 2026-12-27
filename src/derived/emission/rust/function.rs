@@ -44,19 +44,30 @@ struct Emitter {
     /// compute it in passing, and the caller did not declare it a
     /// result.
     deferrable: Vec<bool>,
-    /// The function's arguments after the sources, in schedule order.
-    arguments: Vec<String>,
-    /// The documentation line of each argument.
-    argument_notes: Vec<String>,
-    /// One statement per argument the caller named, binding it to the
-    /// `input_N` the body reads. The body is then the same text
-    /// whatever the arguments are called, and a caller's name can
-    /// never meet a local the emitter writes.
-    bindings: Vec<String>,
+    /// The function's arguments after the sources, as the schedule
+    /// reaches their inputs. [`Emitter::signature`] puts them in the
+    /// order the caller declared.
+    arguments: Vec<Argument>,
     body: String,
     /// Whether the last body line was a statement rather than a node
     /// comment, so comment groups are set off by a blank line.
     after_statement: bool,
+}
+
+/// One argument of an emitted function: the array a scheduled input
+/// is handed in.
+struct Argument {
+    /// The plan index of the input.
+    node: usize,
+    /// The argument as the signature spells it, name and type.
+    declaration: String,
+    /// The argument's line of the function's documentation.
+    note: String,
+    /// The statement binding a name the caller chose to the `input_N`
+    /// the body reads. The body is then the same text whatever the
+    /// arguments are called, and a caller's name can never meet a
+    /// local the emitter writes.
+    binding: Option<String>,
 }
 
 impl Emitter {
@@ -69,13 +80,34 @@ impl Emitter {
     fn argument(&mut self, index: usize, name: Option<&str>, kind: &str, note: &str) -> String {
         let read = format!("input_{index}");
         let spelled = name.unwrap_or(&read);
-        self.arguments.push(format!("{spelled}: {kind}"));
-        self.argument_notes
-            .push(format!("`{spelled}`: node {index}, {note}"));
-        if name.is_some() {
-            self.bindings.push(format!("let {read} = {spelled};"));
-        }
+        self.arguments.push(Argument {
+            node: index,
+            declaration: format!("{spelled}: {kind}"),
+            note: format!("`{spelled}`: node {index}, {note}"),
+            binding: name.map(|_| format!("let {read} = {spelled};")),
+        });
         read
+    }
+
+    /// Returns the arguments in the order the signature lists them:
+    /// the inputs the caller declared, in the order of `declared`,
+    /// then the rest as the schedule reaches them.
+    ///
+    /// The order is declared for the same reason the result order is:
+    /// a call site is positional, and two arguments of one shape that
+    /// trade places still compile.
+    fn signature(&self, declared: &[usize]) -> Vec<&Argument> {
+        let named = declared.iter().map(|&node| {
+            self.arguments
+                .iter()
+                .find(|argument| argument.node == node)
+                .expect("every scheduled input declares its argument")
+        });
+        let rest = self
+            .arguments
+            .iter()
+            .filter(|argument| !declared.contains(&argument.node));
+        named.chain(rest).collect()
     }
 
     /// Writes one statement line, indented `depth` levels inside the
@@ -757,15 +789,17 @@ fn is_argument_name(name: &str) -> bool {
 
 impl<E: Element> Plan<E> {
     /// Returns, per plan index, the name the caller gave the argument
-    /// of that input.
+    /// of that input, and the plan indices of the named inputs in the
+    /// order the caller listed them.
     ///
     /// # Panics
     /// Panics as [`Plan::emit_rust`] documents for its `arguments`.
     fn argument_names<'argument>(
         &self,
         arguments: impl IntoIterator<Item = (Symbol, &'argument str)>,
-    ) -> Vec<Option<&'argument str>> {
+    ) -> (Vec<Option<&'argument str>>, Vec<usize>) {
         let mut names = vec![None; self.len()];
+        let mut declared = Vec::new();
         for (symbol, name) in arguments {
             let node = self.node(symbol);
             let index = symbol.id.index();
@@ -783,8 +817,9 @@ impl<E: Element> Plan<E> {
             );
             assert!(!names.contains(&Some(name)), "`{name}` names two arguments");
             names[index] = Some(name);
+            declared.push(index);
         }
-        names
+        (names, declared)
     }
 
     /// Writes this plan as one Rust function named `name`: the
@@ -792,14 +827,14 @@ impl<E: Element> Plan<E> {
     /// building the caller's crate.
     ///
     /// The function takes the plan's packed [`Sources`](crate::Sources)
-    /// and one fixed-size array per scheduled input, in schedule
-    /// order — of elements, or of row indices for an input that
-    /// lookups read as a selection — and returns the declared results
-    /// ([`Plan::results`]: the entry's roots, then its observes) as
-    /// fixed-size arrays in row-major order — one array, or a tuple
-    /// when the entry declared several. It is generic over the
-    /// element, so the text depends on the plan's structure and
-    /// numerics posture alone,
+    /// and one fixed-size array per scheduled input, in the order
+    /// `arguments` declares — of elements, or of row indices for an
+    /// input that lookups read as a selection — and returns the
+    /// declared results ([`Plan::results`]: the entry's roots, then
+    /// its observes) as fixed-size arrays in row-major order — one
+    /// array, or a tuple when the entry declared several. It is
+    /// generic over the element, so the text depends on the plan's
+    /// structure, its numerics posture, and that declared order alone,
     /// and a call allocates nothing: every value it materializes is
     /// an array on the stack. The one exception is the kernel's own:
     /// a matrix product whose right operand's rows sit more than
@@ -872,14 +907,19 @@ impl<E: Element> Plan<E> {
     ///
     /// # Parameters
     /// - `name`: The name of the function.
-    /// - `arguments`: The names of the function's arguments: each
-    ///   pair gives a scheduled input and the name its argument takes
-    ///   in the signature, in lower snake case. An input left out is
-    ///   called `input_N`, after its node number. The order of the
-    ///   arguments is the schedule's and never the list's. A name
-    ///   changes the signature alone: the function binds it to
-    ///   `input_N` on its first lines, so the body is the same text
-    ///   whatever the arguments are called.
+    /// - `arguments`: The function's arguments after `sources`, by
+    ///   name and in order: each pair gives a scheduled input and the
+    ///   name its argument takes in the signature, in lower snake
+    ///   case, and the signature lists them in the order of this
+    ///   list. An input left out is called `input_N`, after its node
+    ///   number, and follows the named ones in schedule order. The
+    ///   order is declared because a call is positional: two
+    ///   arguments of one shape that trade places still compile, so
+    ///   naming every input is what makes a signature the caller's
+    ///   and not the tape's. The list changes the signature alone:
+    ///   the function binds each name to `input_N` on its first
+    ///   lines, so the body is the same text whatever the arguments
+    ///   are called and however they are ordered.
     ///
     /// # Errors
     /// Every operation lowers, and two shapes of lookup do not:
@@ -901,7 +941,7 @@ impl<E: Element> Plan<E> {
         arguments: impl IntoIterator<Item = (Symbol, &'argument str)>,
     ) -> Result<String, EmitError> {
         assert!(is_name(name), "`{name}` cannot name a Rust function");
-        let names = self.argument_names(arguments);
+        let (names, declared) = self.argument_names(arguments);
         let results: Vec<usize> = self
             .results()
             .iter()
@@ -939,8 +979,6 @@ impl<E: Element> Plan<E> {
             },
             deferrable,
             arguments: Vec::new(),
-            argument_notes: Vec::new(),
-            bindings: Vec::new(),
             body: String::new(),
             after_statement: false,
         };
@@ -1248,8 +1286,9 @@ impl<E: Element> Plan<E> {
         put("///");
         put("/// # Parameters");
         put("/// - `sources`: the plan's packed parameters and leaves, from `Plan::sources`.");
-        for note in &emitter.argument_notes {
-            put(&format!("/// - {note}"));
+        let signature = emitter.signature(&declared);
+        for argument in &signature {
+            put(&format!("/// - {}", argument.note));
         }
         put("///");
         put("/// # Returns");
@@ -1267,13 +1306,16 @@ impl<E: Element> Plan<E> {
         put("#[allow(clippy::all)]");
         put(&format!("pub fn {name}<E: topos::Element + Copy>("));
         put("    sources: &topos::Sources<E>,");
-        for argument in &emitter.arguments {
-            put(&format!("    {argument},"));
+        for argument in &signature {
+            put(&format!("    {},", argument.declaration));
         }
         put(&format!(") -> {} {{", grouped(&return_types)));
         // Named arguments are bound before anything else is, so no
         // later statement can shadow one first.
-        for binding in &emitter.bindings {
+        for binding in signature
+            .iter()
+            .filter_map(|argument| argument.binding.as_ref())
+        {
             put(&format!("    {binding}"));
         }
         let bits = format!("{fingerprint}");

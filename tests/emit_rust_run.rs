@@ -156,6 +156,10 @@ mod emitted {
     ));
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/reordered.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
         "/tests/emitted/sliced.rs"
     ));
     include!(concat!(
@@ -864,6 +868,29 @@ fn named_runs<E: Bits>(
     });
 }
 
+fn reordered_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[E; 6], &[E; 6]) -> [E; 6],
+) {
+    let case = cases::reordered::<E>();
+    assert_case_conforms("reordered", &case, oracle, |sources, feed| {
+        // The two inputs hold different values, which is the point:
+        // both arguments have one type, so only the bits can show that
+        // each array reached the input it was meant for.
+        let minuend = self::feed::<E, 6>(feed, 0);
+        let subtrahend = self::feed::<E, 6>(feed, 1);
+        let returned = vec![function(sources, &subtrahend, &minuend).to_vec()];
+        // The interpreter is fed in recording order.
+        (
+            vec![
+                Feed::Elements(minuend.to_vec()),
+                Feed::Elements(subtrahend.to_vec()),
+            ],
+            returned,
+        )
+    });
+}
+
 /// Runs `function`, emitted from the `sliced` plan under `numerics`,
 /// over every parameter set and every feed, handing it the value the
 /// whole plan computes at the given, and asserts that it returns the
@@ -1346,6 +1373,16 @@ fn named_portable_matches_the_portable_run_in_f32() {
 #[test]
 fn named_portable_stays_near_the_interpreter_in_f32() {
     named_runs::<f32>(Oracle::Near { bound: 1.0 }, emitted::named_portable);
+}
+
+#[test]
+fn reordered_conforms_in_f64() {
+    reordered_runs::<f64>(Oracle::Exact, emitted::reordered);
+}
+
+#[test]
+fn reordered_conforms_in_f32() {
+    reordered_runs::<f32>(Oracle::Exact, emitted::reordered);
 }
 
 #[test]

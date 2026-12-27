@@ -116,7 +116,7 @@ impl Engine for Emitted<'_> {
         let mut stream = emitted::enter(&self.entry, row, &[at]);
         for layer in &mut self.layers {
             let (output, key, value) =
-                emitted::block(&layer.sources, &mask, &layer.keys, &layer.values, &stream);
+                emitted::block(&layer.sources, &stream, &layer.keys, &layer.values, &mask);
             store(&mut *layer.keys, at, &key);
             store(&mut *layer.values, at, &value);
             stream = output;

@@ -24,6 +24,7 @@ pub fn catalog<E: Literal>() -> Vec<(&'static str, Case<E>)> {
         ("degenerate", cases::degenerate()),
         ("degenerate_lookups", cases::degenerate_lookups()),
         ("named", cases::named()),
+        ("reordered", cases::reordered()),
         ("sliced", cases::sliced()),
     ]
 }

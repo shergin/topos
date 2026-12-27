@@ -1686,27 +1686,121 @@ fn a_named_argument_is_documented_signed_and_bound_first() {
     ));
 }
 
+/// Records `(x matmul w) * y + z` with the inputs `x` at node 0, `y`
+/// at node 2, and `z` at node 3, the last two of one shape, and
+/// returns its plan with the symbols of the inputs.
+fn three_input_plan() -> (Plan<f64>, [Symbol; 3]) {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let weights = tape.parameter(Tensor::new([3, 2], [0.0; 6]));
+    let y = tape.input(Tensor::new([2, 2], [0.0; 4]));
+    let z = tape.input(Tensor::new([2, 2], [0.0; 4]));
+    let root = (x.matmul(weights) * y + z).symbol();
+    let symbols = [x.symbol(), y.symbol(), z.symbol()];
+    let plan = tape.into_network().entry([root]).lower(Numerics::Fast);
+    (plan, symbols)
+}
+
+/// Returns the names of the arguments of `text` after the sources, in
+/// the order of its signature, after checking that the documentation
+/// lists the same names in the same order.
+fn signature_names(text: &str) -> Vec<&str> {
+    let signed: Vec<&str> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("    sources: "))
+        .skip(1)
+        .take_while(|line| !line.starts_with(") -> "))
+        .map(|line| line.trim_start().split(':').next().expect("a name"))
+        .collect();
+    let documented: Vec<&str> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("/// - `sources`"))
+        .skip(1)
+        .take_while(|line| line.starts_with("/// - "))
+        .map(|line| line.split('`').nth(1).expect("a quoted name"))
+        .collect();
+    assert_eq!(signed, documented, "in:\n{text}");
+    signed
+}
+
+/// Returns the statements of `text` that bind a named argument to the
+/// `input_N` the body reads.
+fn argument_bindings(text: &str) -> Vec<&str> {
+    text.lines()
+        .skip_while(|line| !line.starts_with(") -> "))
+        .skip(1)
+        .take_while(|line| line.starts_with("    let input_"))
+        .map(str::trim_start)
+        .collect()
+}
+
 #[test]
-fn an_input_left_out_keeps_its_generated_name() {
-    let (plan, [_, _, y, _]) = two_input_plan();
-    let text = emitted_with(&plan, &[(y, "ask")]);
-    assert!(text.contains("/// - `input_0`: node 0, shaped `[2, 3]`.\n"));
+fn an_empty_list_leaves_the_arguments_in_schedule_order() {
+    let (plan, _) = three_input_plan();
+    let text = emitted(&plan);
+    assert_eq!(signature_names(&text), ["input_0", "input_2", "input_3"]);
+    assert!(argument_bindings(&text).is_empty());
+}
+
+#[test]
+fn the_order_of_the_list_orders_the_arguments() {
+    let (plan, [x, y, z]) = three_input_plan();
+    let text = emitted_with(&plan, &[(z, "ask"), (x, "size"), (y, "bid")]);
     assert!(text.contains(
-        "    input_0: &[E; 6],\n    \
-         ask: &[E; 4],\n\
+        "/// - `ask`: node 3, shaped `[2, 2]`.\n\
+         /// - `size`: node 0, shaped `[2, 3]`.\n\
+         /// - `bid`: node 2, shaped `[2, 2]`.\n"
+    ));
+    assert!(text.contains(
+        "    sources: &topos::Sources<E>,\n    \
+         ask: &[E; 4],\n    \
+         size: &[E; 6],\n    \
+         bid: &[E; 4],\n\
          ) -> [E; 4] {\n    \
-         let input_2 = ask;\n    \
+         let input_3 = ask;\n    \
+         let input_0 = size;\n    \
+         let input_2 = bid;\n    \
          let sources = sources.of("
     ));
 }
 
 #[test]
-fn the_order_of_the_names_does_not_order_the_arguments() {
-    let (plan, [x, _, y, _]) = two_input_plan();
+fn inputs_left_out_follow_the_named_ones_in_schedule_order() {
+    let (plan, [x, y, z]) = three_input_plan();
+
+    let text = emitted_with(&plan, &[(z, "ask")]);
+    assert_eq!(signature_names(&text), ["ask", "input_0", "input_2"]);
+    assert_eq!(argument_bindings(&text), ["let input_3 = ask;"]);
+
+    let text = emitted_with(&plan, &[(y, "bid")]);
+    assert_eq!(signature_names(&text), ["bid", "input_0", "input_3"]);
+    assert_eq!(argument_bindings(&text), ["let input_2 = bid;"]);
+
+    let text = emitted_with(&plan, &[(z, "ask"), (x, "size")]);
+    assert_eq!(signature_names(&text), ["ask", "size", "input_2"]);
     assert_eq!(
-        emitted_with(&plan, &[(y, "ask"), (x, "bid")]),
-        emitted_with(&plan, &[(x, "bid"), (y, "ask")])
+        argument_bindings(&text),
+        ["let input_3 = ask;", "let input_0 = size;"]
     );
+}
+
+#[test]
+fn reordering_the_list_leaves_the_body_alone() {
+    let (plan, [x, y, z]) = three_input_plan();
+    let (size, bid, ask) = ((x, "size"), (y, "bid"), (z, "ask"));
+    let plain = emitted(&plan);
+    for arguments in [
+        [size, bid, ask],
+        [size, ask, bid],
+        [bid, size, ask],
+        [bid, ask, size],
+        [ask, size, bid],
+        [ask, bid, size],
+    ] {
+        let text = emitted_with(&plan, &arguments);
+        assert_eq!(signature_names(&text), arguments.map(|(_, name)| name));
+        assert_eq!(body(&text), body(&plain));
+    }
 }
 
 #[test]
@@ -1748,6 +1842,31 @@ fn a_selection_input_takes_a_name() {
          let sources = sources.of("
     ));
     assert_eq!(body(&text), body(&emitted(&plan)));
+}
+
+#[test]
+fn a_selection_input_is_ordered_by_the_list() {
+    let tape: Tape<f64> = Tape::new();
+    let table = tape.parameter(Tensor::new([4, 3], [0.0; 12]));
+    let selection = tape.input(Tensor::selection([1, 3], 4, 1.0));
+    let offsets = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let root = (table.gather(selection) + offsets).symbol();
+    let (selection, offsets) = (selection.symbol(), offsets.symbol());
+    let plan = tape.into_network().entry([root]).lower(Numerics::Fast);
+    let plain = emitted(&plan);
+    assert_eq!(signature_names(&plain), ["input_1", "input_2"]);
+
+    let text = emitted_with(&plan, &[(offsets, "offsets"), (selection, "tokens")]);
+    assert_eq!(signature_names(&text), ["offsets", "tokens"]);
+    assert!(text.contains(
+        "    offsets: &[E; 6],\n    \
+         tokens: &[usize; 2],\n\
+         ) -> [E; 6] {\n    \
+         let input_2 = offsets;\n    \
+         let input_1 = tokens;\n    \
+         let sources = sources.of("
+    ));
+    assert_eq!(body(&text), body(&plain));
 }
 
 #[test]
@@ -1909,6 +2028,32 @@ fn a_given_value_is_an_argument_and_nothing_upstream_of_it_is_written() {
     }
     assert!(!text.contains("tanh"));
     assert!(!text.contains("input_0"));
+}
+
+#[test]
+fn a_given_value_is_ordered_by_the_list() {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([2, 3], [0.0; 6]));
+    let weights = tape.parameter(Tensor::new([3, 2], [0.0; 6]));
+    let hidden = x.tanh();
+    let mask = tape.input(Tensor::new([2, 2], [0.0; 4]));
+    let output = (hidden.matmul(weights) + mask).symbol();
+    let (hidden, mask) = (hidden.symbol(), mask.symbol());
+    let slice = tape
+        .into_network()
+        .entry([output])
+        .given([hidden])
+        .lower(Numerics::Exact);
+    let plain = emitted(&slice);
+    assert_eq!(signature_names(&plain), ["input_2", "input_3"]);
+
+    let text = emitted_with(&slice, &[(mask, "mask"), (hidden, "hidden")]);
+    assert_eq!(signature_names(&text), ["mask", "hidden"]);
+    assert_eq!(
+        argument_bindings(&text),
+        ["let input_3 = mask;", "let input_2 = hidden;"]
+    );
+    assert_eq!(body(&text), body(&plain));
 }
 
 #[test]
