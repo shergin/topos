@@ -96,6 +96,7 @@ fn plans() -> Vec<Figure> {
     catalog![
         "plan_forward" => ("A forward-only plan over one root. Every intermediate is freed after its last reader, the loss is kept, and the summary counts the peak.", card(72, 16)),
         "plan_observe" => ("Observability is declared. Lowering the same graph with `hidden` observed turns one line from `freed` to `kept`; nothing else changes.", card(72, 16)),
+        "plan_given" => ("The same graph from two starting points. Given `hidden`, the plan prints that node as an `Input`, no longer schedules the three nodes that led to it, and names it on the `given` line. Fed the value the whole run computed, it answers the same loss, asserted bit for bit.", card(72, 16)),
         "plan_backward" => ("The engine-backward posture: buffers are retained so `Run::backward` can still scan them. The column says what the analysis *could* release, and the summary reports the retain-all total a run actually holds.", card(72, 16)),
         "plan_live" => ("Live volume along the walkthrough's training plan: the loss, its gradient, and one observed interior. The curve climbs while the forward values are still needed and falls as the chain rule frees them.", card(72, 14)),
         "plan_patterns" => ("A convolution and a max-pool, planned. The catalog found the windowed product and the window reduction it knows, elected them, and the interiors of each match print as `fused`.", card(72, 16)),

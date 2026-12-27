@@ -425,7 +425,9 @@ sample per call, in the default build:
 | `Exact` | 2.9 µs | 980 ns |
 | `Portable`, which `Fast` equals in this build | 2.3 µs | 350 ns |
 
-A large model runs too, if it is emitted in pieces.
+A large model runs too, if it is emitted in pieces: slices of one
+recording, each declared with `Entry::given` and cut at the row of
+numbers that flows from block to block.
 [`examples/gpt2-emitted/`](../examples/gpt2-emitted/) compiles
 GPT-2 (124M) into the program: its twelve blocks have one structure,
 hence one fingerprint, so one emitted `block` function serves all

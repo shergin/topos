@@ -2,7 +2,7 @@
 
 ## Say what you want to read
 
-A sealed spec is a compilation unit, and it may export several functions that share weights: train and sample, full context and decode. An `Entry` is one such export, declared: the **roots** a run must compute, the extra interior values it will also **observe**, and the **memory posture**.
+A sealed spec is a compilation unit, and it may export several functions that share weights: train and sample, full context and decode. An `Entry` is one such export, declared: the **roots** a run must compute, the extra interior values it will also **observe**, the values it is **given** instead of computing, and the **memory posture**.
 
 ```rust
 let entry = network.entry([loss]).observe([hidden]);
@@ -27,6 +27,22 @@ The declaration is what every optimization runs on. The observed must survive an
 Nodes an entry does not reach are not scheduled at all. When the gradient of the walkthrough is recorded with respect to the weights, the rules also produce the gradient with respect to the input — four nodes nobody declared, so a run never computes them and the emitted text never mentions them.
 
 {{figure walk_skipped nocode}}
+
+## Say what you are given
+
+Roots and observes say where a function ends. A **given** says where it starts: `network.entry([loss]).given([hidden])` is the function from `hidden` to `loss`. Each run is handed `hidden` through the same `feeds` an input takes, and only the nodes between it and the results are scheduled. A given has no default, so a run that does not feed it is refused.
+
+{{figure plan_given}}
+
+Feed the value the whole run computed there, and the results are the same bits under `Exact` and `Portable`, two of the postures described [below](#exact-and-fast). Any other value of the recorded shape is allowed too, and the run answers what the rest of the graph computes from it.
+
+That covers three ordinary jobs:
+
+- A model has a slow part and a fast part. Compute an interior value once a second, and run only what follows it on every request.
+- A function is too large to [emit](../emission/) in one piece. Emit it as several, each given what the one before it answers.
+- You want to know what an interior value does. Replace it, and see what changes downstream.
+
+Two limits are worth knowing. A given replaces one value, not everything behind it: if the input also reaches the loss by a path around `hidden`, that path is still computed from the input. And an entry given a computed value does not answer `Run::backward`, nor combine with `Entry::backward()` ([below](#the-backward-posture)), because that scan would stop at the given. Gradients recorded with `Tape::differentiate` are still ordinary roots. [Observability is a license](../../principles/observability/) states the rule in full, including which recorded gradients are the slice's own.
 
 ## Live volume
 
