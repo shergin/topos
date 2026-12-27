@@ -11,9 +11,36 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 - The `gpt2-emitted` example runs GPT-2 (124M) as emitted Rust
   functions and times them against the interpreted plan.
+- `Entry::given(values)` and `BoundEntry::given(values)` declare
+  values a run is handed instead of computing them, so an entry can
+  start in the middle of a recorded graph:
+  `network.entry([logits]).given([hidden])` is the function from
+  `hidden` to `logits`. A given is fed through the same `feeds` as an
+  input, by `interpret` and by a plan's runs, and it has no default: a
+  run that does not feed it panics. Feeding the values the whole graph
+  would have computed gives the same results, bit for bit under
+  `Exact` and `Portable` and within the envelope under `Fast`; feeding
+  any other value of the recorded shape is allowed. A computed value or
+  a recorded input can be given. A parameter, a leaf, or a value that
+  no root or observe depends on panics when the entry is interpreted or
+  lowered. An entry given a computed value does not answer
+  `Run::backward` and cannot be combined with `Entry::backward()`;
+  gradients recorded by `Tape::differentiate` stay ordinary roots. The
+  declaration is the public field `Entry::given`.
+- `Plan::givens()` returns the values every run of the plan must be
+  fed, in declaration order with repeats dropped: the dual of
+  `Plan::results()`. `Plan::describe` lists their nodes on a summary
+  line, `given: nodes 4, 7`, and prints each as the `Input` it is in
+  that plan.
 
 ### Changed
 
+- `Entry` has a new public field, `given`. Code that builds an `Entry`
+  by its fields must name it; code that starts from `Entry::roots` or
+  `Network::entry` is unaffected.
+- The panic for feeding a value that is not an input now says how to
+  feed one: "only inputs can be fed; an interior value is fed once an
+  entry declares it `given`".
 - The `cow_vec` dependency moves from 1.4 to 2.1, which allocates
   without a lock and has no dependencies of its own, so `typed-arena`
   leaves the tree.

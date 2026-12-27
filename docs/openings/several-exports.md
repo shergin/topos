@@ -41,8 +41,9 @@ the full-window one.
 
 ## Spelled today
 
-`Entry` is that list: results, extra values to observe, and
-the memory choice. `network.entry([loss])` binds
+`Entry` is that list: results, extra values to observe,
+values the run is given instead of computing, and the memory
+choice. `network.entry([loss])` binds
 it. `interpret` runs the slow path over just those
 ancestors. `lower` builds the plan, and its argument says
 whether the plan is `Exact`, `Portable`, or `Fast`. `Plan::results` is the

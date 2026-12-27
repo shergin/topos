@@ -58,12 +58,15 @@ prints one line per node.
 **Leaf, parameter, input.** Three source kinds. A leaf is a
 constant. A parameter is trainable; the node holds a slot, live
 payloads live in `Parameters`. An input is fed per run; unfed
-inputs use the recorded default.
+inputs use the recorded default, unless the entry declares them
+given.
 
 ## Running
 
 **Entry.** A function exported from a network: roots, observes,
-memory posture. `network.entry([loss]).interpret(...)`
+givens, memory posture. Roots are what a run must compute;
+observes are interior values it also keeps readable; givens are
+where it starts. `network.entry([loss]).interpret(...)`
 runs the interpreter over that closure: the oracle for those
 results, always exact, as `Network::forward` is for the whole
 spec. `network.entry([loss]).lower(Numerics::Fast)` is the plan.
@@ -71,10 +74,19 @@ The entry carries no numerics: the caller states them in `lower`,
 and `interpret` takes none. One spec may export several entries
 that share weights.
 
+**Given.** A value a run is handed instead of computing it:
+`network.entry([logits]).given([hidden])` is the function from
+`hidden` to `logits`. It may be a computed value or a recorded
+input, never a parameter or a leaf. It is fed like an input but
+has no default, so every run must supply it. `Plan::givens` lists
+them, the dual of `Plan::results`. See
+[Observability](principles/observability.md).
+
 **Run.** One forward execution's payloads. `Network::forward`
 evaluates the whole spec; an entry's `interpret` evaluates only
 the declared ancestors. `Run::of` panics on a value this run did
-not compute. `Run::backward` is the engine reverse scan.
+not compute. `Run::backward` is the engine reverse scan; a run
+that was given a computed value refuses it.
 
 **Plan.** A derived schedule: what to run, what to keep, what to
 free, which patterns to elect. It freezes a prefix of the spec

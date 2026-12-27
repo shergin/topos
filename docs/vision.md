@@ -87,8 +87,9 @@ the core owns.
    rather than generalize. A plan holds no state, so it survives
    every training step and every reopen.
 2. **Say what you want to read.** Observability is declared —
-   roots and observes — never inferred, and a read outside the
-   declaration fails loudly. The declaration is the license every
+   roots and observes, and the givens a run is handed instead of
+   computing — never inferred, and a read outside the declaration
+   fails loudly. The declaration is the license every
    optimization runs on: the observed must survive any rewrite;
    the unobserved is fair game to fuse away.
 3. **The interpreter's bits are the truth.** The plain interpreter
