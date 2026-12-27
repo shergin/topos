@@ -1,6 +1,7 @@
 //! The one-token decode step of GPT-2, the symbols a caller feeds and
-//! reads, and the attention mask it feeds: shared by the `gpt2` example, which interprets its plan,
-//! and by `examples/gpt2-emitted`, which compiles it as Rust.
+//! reads, and the attention mask it feeds: shared by the `gpt2`
+//! example, which interprets its plan, and by `examples/gpt2-emitted`,
+//! which compiles it as Rust.
 
 use topos::{Element, Symbol, Tape, Tensor};
 
@@ -31,9 +32,14 @@ pub struct LayerCache {
 
 /// The recorded decode step's feed and read symbols.
 pub struct Decoder {
-    pub stream: Symbol,
+    /// The input holding the token's row of the embedding table.
+    pub token_row: Symbol,
     pub position: Symbol,
     pub mask: Symbol,
+    /// The computed row that flows through the blocks, at every
+    /// boundary between them: `streams[layer]` enters block `layer` and
+    /// `streams[layer + 1]` leaves it.
+    pub streams: Vec<Symbol>,
     pub logits: Symbol,
     pub caches: Vec<LayerCache>,
 }
@@ -43,7 +49,7 @@ pub struct Decoder {
 /// inputs.
 pub fn record_decode<E: Element + From<f32> + 'static>(tape: &Tape<E>, model: &Gpt2<E>) -> Decoder {
     let zeros = |shape: [usize; 2]| Tensor::filled(shape, E::from(0.0));
-    let stream = tape.input(zeros([1, EMBED_DIM]));
+    let token_row = tape.input(zeros([1, EMBED_DIM]));
     let position = tape.input(Tensor::selection(vec![0], CONTEXT_LEN, E::from(1.0)));
     let mask = tape.input(zeros([1, MASK_LEN]));
     let pairs: Vec<_> = (0..model.layers())
@@ -54,7 +60,7 @@ pub fn record_decode<E: Element + From<f32> + 'static>(tape: &Tape<E>, model: &G
             )
         })
         .collect();
-    let (logits, rows) = model.express_decode(tape, stream, &pairs, position, mask);
+    let (logits, streams, rows) = model.express_decode(tape, token_row, &pairs, position, mask);
     let caches = pairs
         .iter()
         .zip(&rows)
@@ -66,9 +72,10 @@ pub fn record_decode<E: Element + From<f32> + 'static>(tape: &Tape<E>, model: &G
         })
         .collect();
     Decoder {
-        stream: stream.symbol(),
+        token_row: token_row.symbol(),
         position: position.symbol(),
         mask: mask.symbol(),
+        streams: streams.iter().map(|stream| stream.symbol()).collect(),
         logits: logits.symbol(),
         caches,
     }

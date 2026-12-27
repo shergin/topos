@@ -1,6 +1,7 @@
 //! Writes GPT-2's one-token decode step as three Rust functions, which
-//! `src/main.rs` includes: `enter`, `block`, and `logits`. The model
-//! has twelve blocks of one structure, so one `block` serves them all.
+//! `src/main.rs` includes: `enter`, `block`, and `logits`. Each is a
+//! slice of one recording. The model has twelve blocks of one
+//! structure, so one `block`, written from the first, serves them all.
 //! Only the structure matters here: the checkpoint is never read at
 //! build time.
 
@@ -31,14 +32,15 @@ fn main() {
         println!("cargo::rerun-if-changed={path}");
     }
     let step = step::Step::record();
-    let inputs = &step.inputs;
+    let decoder = &step.decoder;
+    let cache = &decoder.caches[0];
     let expectation = "the plan lowers to Rust and `OUT_DIR` is writable";
     step.entry_plan()
         .emit_rust_to_out_dir(
             "enter",
             [
-                (inputs.token_row, "token_row"),
-                (inputs.position, "position"),
+                (decoder.token_row, "token_row"),
+                (decoder.position, "position"),
             ],
         )
         .expect(expectation);
@@ -46,14 +48,14 @@ fn main() {
         .emit_rust_to_out_dir(
             "block",
             [
-                (inputs.stream, "stream"),
-                (inputs.keys, "keys"),
-                (inputs.values, "values"),
-                (inputs.mask, "mask"),
+                (decoder.streams[0], "stream"),
+                (cache.keys, "keys"),
+                (cache.values, "values"),
+                (decoder.mask, "mask"),
             ],
         )
         .expect(expectation);
     step.logits_plan()
-        .emit_rust_to_out_dir("logits", [(inputs.stream, "stream")])
+        .emit_rust_to_out_dir("logits", [(step.last_stream(), "stream")])
         .expect(expectation);
 }

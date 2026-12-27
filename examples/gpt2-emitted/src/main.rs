@@ -3,20 +3,21 @@
 //! interpreted by `Plan::forward`.
 //!
 //! The build script records the one-token decode step of the `gpt2`
-//! example and writes it with `Plan::emit_rust`: one function for the
-//! way in, one for a transformer block, one for the logits. The twelve
-//! blocks differ in their weights and not in their structure, so the
-//! block function is called twelve times with twelve packed
-//! `Sources`. A block reads its key and value caches and returns the
-//! one row to add to each; the caches belong to this program, which
-//! stores the rows.
+//! example once, slices the recording with `Entry::given`, and writes
+//! the slices with `Plan::emit_rust`: one function for the way in, one
+//! for a transformer block, one for the logits. The twelve blocks
+//! differ in their weights and not in their structure, so the block
+//! function is called twelve times with twelve packed `Sources`. A
+//! block reads its key and value caches and returns the one row to add
+//! to each; the caches belong to this program, which stores the rows.
 //!
 //! Three engines then generate from the same prompt, taking turns token
 //! by token so that a change in the machine's load falls on all of them:
 //!
 //! - the plan under `Portable`, interpreted;
-//! - the emitted functions, written under `Portable`, which must produce
-//!   the same logits bit for bit, and this is asserted;
+//! - the emitted functions, written under `Portable`. Run one after
+//!   another, the slices must add up to the whole step: the same logits
+//!   bit for bit, and this is asserted;
 //! - the plan under `Fast`, interpreted, which may use the backends
 //!   compiled in (`--features accelerate` or `simd`). In a build without
 //!   them it computes what `Portable` does.
@@ -41,8 +42,6 @@ mod emitted {
 #[allow(dead_code)]
 #[path = "../../gpt2/model.rs"]
 mod model;
-// The argument names are for the build script alone.
-#[allow(dead_code)]
 mod step;
 #[path = "../../gpt2/tokenizer.rs"]
 mod tokenizer;
@@ -117,7 +116,7 @@ impl Engine for Emitted<'_> {
         let mut stream = emitted::enter(&self.entry, row, &[at]);
         for layer in &mut self.layers {
             let (output, key, value) =
-                emitted::block(&layer.sources, &mask, &stream, &layer.keys, &layer.values);
+                emitted::block(&layer.sources, &mask, &layer.keys, &layer.values, &stream);
             store(&mut *layer.keys, at, &key);
             store(&mut *layer.values, at, &value);
             stream = output;
@@ -173,7 +172,7 @@ impl Engine for Interpreted<'_> {
                 [(symbols.keys, fed(keys)), (symbols.values, fed(values))]
             })
             .chain([
-                (decoder.stream, row),
+                (decoder.token_row, row),
                 (decoder.position, position),
                 (decoder.mask, mask),
             ]);

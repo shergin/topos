@@ -46,6 +46,8 @@
 //! run. Run with:
 //! `cargo run --release --features accelerate --example gpt2 -- "prompt" 40 xla`
 
+// `Decoder::streams` is for `examples/gpt2-emitted` alone.
+#[allow(dead_code)]
 mod decode;
 mod model;
 mod tokenizer;
@@ -327,7 +329,7 @@ where
             let run = plan.forward(
                 &parameters,
                 carry.feeds().chain([
-                    (decoder.stream, row(token)),
+                    (decoder.token_row, row(token)),
                     (
                         decoder.position,
                         Tensor::selection(vec![at], CONTEXT_LEN, E::from(1.0)),
