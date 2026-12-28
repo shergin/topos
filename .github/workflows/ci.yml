@@ -25,9 +25,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
-      # The scorer example is a crate of its own, so the line above
-      # does not reach it.
+      # These examples are crates of their own, so the line above does
+      # not reach them.
       - run: cargo clippy -p topos-example-scorer --all-targets -- -D warnings
+      - run: cargo clippy -p topos-example-slow-fast --all-targets -- -D warnings
       - run: cargo clippy -p topos-example-gpt2-emitted --all-targets -- -D warnings
       - run: cargo test --lib --tests --examples
       # Named targets omit doctests, so they get their own run.
@@ -42,6 +43,9 @@ jobs:
       # the Apple backends compiled in, so the pair checks that the
       # served bits depend on neither the machine nor the features.
       - run: cargo run --release -p topos-example-scorer
+      # Fails if a model cut in two answers one event with other bits
+      # than the uncut model. The times it prints are never checked.
+      - run: cargo run --release -p topos-example-slow-fast
       # The Apple backend features compile to safe stubs off macOS;
       # this keeps the stubs honest.
       - run: cargo clippy --all-targets --all-features -- -D warnings
@@ -77,6 +81,7 @@ jobs:
       - run: cargo test --doc --features accelerate,metal,simd
       # The other half of the cross-machine digest check in `check`.
       - run: cargo run --release -p topos-example-scorer --features topos/accelerate,topos/metal,topos/simd
+      - run: cargo run --release -p topos-example-slow-fast --features topos/accelerate,topos/metal,topos/simd
 
   # Emission conformance runs for real: without a toolchain the
   # round-trip and execution tests pass vacuously, so this job

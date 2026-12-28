@@ -1,0 +1,16 @@
+[package]
+name = "topos-example-slow-fast"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+description = "Cuts one recorded model into a slow half and a fast half, compiles both in as Rust functions, and checks that they add up to the whole"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+topos = { path = "../.." }
+
+# The build script compiles `src/model.rs` too, so whatever that file
+# uses is listed here as well.
+[build-dependencies]
+topos = { path = "../.." }

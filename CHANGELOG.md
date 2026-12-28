@@ -11,6 +11,15 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 - The `gpt2-emitted` example runs GPT-2 (124M) as emitted Rust
   functions and times them against the interpreted plan.
+- `examples/slow-fast`, a workspace crate that cuts one recorded model
+  in two with `Entry::given`
+  (`cargo run --release -p topos-example-slow-fast`). `slow` computes
+  an interior row, the context, from features that change rarely, and
+  `fast` computes the score from that context and the features of each
+  event. The program runs 1000 events with a new context every 100 and
+  asserts that the two emitted functions answer each one with the bits
+  of the uncut model. On an M1 Pro, `f32`, `fast` takes about 165 ns a
+  call and the uncut function about 1.3 us.
 - `Entry::given(values)` and `BoundEntry::given(values)` declare
   values a run is handed instead of computing them, so an entry can
   start in the middle of a recorded graph:

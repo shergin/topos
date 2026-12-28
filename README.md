@@ -339,6 +339,9 @@ says which one to pick.
   `cargo run --release -p topos-example-gpt2-emitted`
 - [`scorer/`](examples/scorer/) — train, serve from a build script, and
   replay: `cargo run --release -p topos-example-scorer`
+- [`slow-fast/`](examples/slow-fast/) — one model cut into a part that
+  runs rarely and a part that runs on every event, with the bits of the
+  whole: `cargo run --release -p topos-example-slow-fast`
 - [`gradient_descent`](examples/gradient_descent.rs) — one spec, many states
 - [`makemore/`](examples/makemore/) — Karpathy's course, bigram to transformer
 - [`mnist/`](examples/mnist/) and [`cifar10/`](examples/cifar10/) — images

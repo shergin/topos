@@ -425,6 +425,15 @@ sample per call, in the default build:
 | `Exact` | 2.9 µs | 980 ns |
 | `Portable`, which `Fast` equals in this build | 2.3 µs | 350 ns |
 
+When some of the features change rarely, the part of the model that
+reads only those need not run on every request. `Entry::given` cuts one
+recording at an interior value, and each part is emitted as a function
+of its own. [`examples/slow-fast/`](../examples/slow-fast/) does this to
+a tanh model whose 96 slow features feed a 64-number context: on the
+same M1 Pro, `f32`, the function that runs on every event takes about
+165 ns, against 1.3 µs for the uncut model, and the two parts together
+return the uncut model's bits.
+
 A large model runs too, if it is emitted in pieces: slices of one
 recording, each declared with `Entry::given` and cut at the row of
 numbers that flows from block to block.
