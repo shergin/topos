@@ -142,4 +142,6 @@ statistics) is written back instead. This section may rot; the
 rest must not.
 
 See [Several exports, one spec](../openings/several-exports.md)
-for the twins and the emission ABI.
+for the twins and the emission ABI, and [A cut as an
+input](../openings/a-cut-as-an-input.md) for what declaring the
+givens opened.

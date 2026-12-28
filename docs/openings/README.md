@@ -21,3 +21,4 @@ says so.
 - [Fusion raises](fusion-raises.md)
 - [The oracle ships](the-oracle-ships.md)
 - [Dropout as a feed](dropout-as-a-feed.md)
+- [A cut as an input](a-cut-as-an-input.md)

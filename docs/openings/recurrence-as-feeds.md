@@ -57,7 +57,7 @@ Here both ends of the carry are recorded for the purpose: an
 input to feed and a result to read. `Entry::given` is the same
 move with that restriction lifted: any computed value the
 results depend on can be handed in, and it is fed the same way.
-See [Observability is a license](../principles/observability.md).
+See [A cut as an input](a-cut-as-an-input.md).
 
 This section may rot; the rest must not.
 

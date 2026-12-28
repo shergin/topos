@@ -377,6 +377,18 @@ pub const SECTIONS: &[Section] = &[
                     )],
                 ),
             ),
+            page(
+                "/openings/a-cut-as-an-input/",
+                "A cut as an input",
+                "A function that starts in the middle of a recorded graph. The value at the cut is fed like a batch.",
+                Source::RepoWith(
+                    "docs/openings/a-cut-as-an-input.md",
+                    &[(
+                        "## What it opened",
+                        "{{figure plan_given nocode | One graph, two starting points. Given `hidden`, the plan prints that node as an `Input` and no longer schedules what led to it. Fed the value the whole run computed, it answers the same loss, asserted bit for bit.}}",
+                    )],
+                ),
+            ),
         ],
     },
     Section {

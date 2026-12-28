@@ -138,3 +138,4 @@ collected.
 - [Fusion raises](openings/fusion-raises.md)
 - [The oracle ships](openings/the-oracle-ships.md)
 - [Dropout as a feed](openings/dropout-as-a-feed.md)
+- [A cut as an input](openings/a-cut-as-an-input.md)
