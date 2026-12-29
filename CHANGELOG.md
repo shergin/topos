@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-28
+
 ### Added
 
 - The `gpt2-emitted` example runs GPT-2 (124M) as emitted Rust
@@ -1814,7 +1816,8 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 [Keep a Changelog]: https://keepachangelog.com/en/1.1.0/
 [Semantic Versioning]: https://semver.org/spec/v2.0.0.html
-[Unreleased]: https://github.com/shergin/topos/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/shergin/topos/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/shergin/topos/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/shergin/topos/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/shergin/topos/compare/v0.13.2...v0.14.0
 [0.13.2]: https://github.com/shergin/topos/compare/v0.13.1...v0.13.2
