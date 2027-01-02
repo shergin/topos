@@ -308,9 +308,12 @@ the ones topos loses, are in
   loads and runs, but every token reads all 13 GB of its weights, and
   nothing quantizes them. It is there to check the graph.
 - **Not for emitting large models as Rust.** An emitted function keeps
-  every value on the stack, and a large model can overflow it. A
-  matrix product whose right operand has rows wider than 4 KiB (1024
-  `f32` columns) also allocates one row on the heap.
+  every value on the stack. Values that are never needed at the same
+  time share space there, but a model with large values or results can
+  still overflow it: a training step that returns 837 KiB of gradients
+  needs a 2448 KiB stack. A matrix product whose right operand has
+  rows wider than 4 KiB (1024 `f32` columns) also allocates one row on
+  the heap.
 - **Not measured everywhere.** The timings are from one M1 Pro. On x86
   the `exp` and `tanh` loops were read in assembly, not timed. The
   `cuda` backend is experimental and unmeasured on NVIDIA hardware.

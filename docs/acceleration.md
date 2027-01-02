@@ -472,11 +472,22 @@ Limits today:
   plans are refused: a lookup whose row numbers the model computes
   (`EmitError::SelectionSource`), and an input used both as row
   numbers and as an ordinary matrix (`EmitError::SelectionElements`).
-- Every value lives in an array on the stack. A call uses at most
-  the summed volume of the plan's scheduled values, and less where
-  a chain fuses or a layout operation writes nothing. That suits
-  small models; a large one can overflow the stack, and is better
-  emitted in pieces, as above.
+- Every value a function stores lives in an array on the stack.
+  Values that are never needed at the same time share a *slot*: an
+  array declared on the function's first lines that holds one value
+  after another. So a call needs room for the values it holds at
+  once, not for every value it computes. Results keep arrays of
+  their own, and so do values of at most 128 elements, which the
+  compiler holds in registers. A 4-layer attention model (128
+  tokens, 32 wide, `f32`) runs on a 192 KiB thread stack on the same
+  M1 Pro. The function's documentation states how many elements a
+  call keeps.
+- Large results are the limit that remains, because the caller
+  receives them by value and so holds them once more. A training
+  step that returns 837 KiB of gradients needs a 2448 KiB stack.
+  Bind the returned tuple whole (`let results = step(...)`) and
+  borrow its fields: destructuring it into names copies every result
+  again. A very large model is better emitted in pieces, as above.
 - A matrix product whose right operand has rows wider than 4 KiB
   (more than 1024 `f32` columns) streams through one heap-allocated
   row, so such a call is not allocation-free.

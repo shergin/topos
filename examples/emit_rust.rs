@@ -55,7 +55,7 @@
 //! ```text
 //! == 2. emit the plan as Rust ==
 //!
-//! `emit_rust` wrote a function of 99 lines. Its signature:
+//! `emit_rust` wrote a function of 101 lines. Its signature:
 //!
 //!     pub fn signal<E: topos::Element + Copy>(
 //!         sources: &topos::Sources<E>,

@@ -100,6 +100,14 @@ reads the weights
 structure, so emitted code can refuse weights packed from another
 plan.
 
+**Slot.** In a function `Plan::emit_rust` writes, a stack array
+that holds one value after another, as a register does in machine
+code. Values that are never needed at the same time share one, so
+a call needs room for what it holds at once. Results, and values
+of at most 128 elements, keep arrays of their own. Unrelated to
+the slot of a parameter, its position in `Parameters`. See
+[Acceleration](acceleration.md).
+
 **Pattern.** A structural match over frozen columns, not a tape
 rewrite. Discovery pools candidates; each consumer elects.
 Fusion and emission are offers. A declared interior inside a

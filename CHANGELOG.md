@@ -22,6 +22,39 @@ The format is based on [Keep a Changelog], and this project adheres to
   about 140 ms/token and `full` about 1450; the decode engines have
   not been run on the released weights yet.
 
+### Changed
+
+- A function written by `Plan::emit_rust` needs less stack. Until
+  now every value it computed had a stack array of its own for the
+  whole call, so the stack grew with the length of the model. Now
+  values that are never needed at the same time share *slots*: arrays
+  declared on the function's first lines, each holding one value after
+  another. The smallest thread stack a call survives on, measured on
+  an M1 Pro in `f32`, release builds:
+  - a 4-layer attention model (128 tokens, 32 wide): 192 KiB, was
+    1296;
+  - a 7-layer dense network at batch 64: 128 KiB, was 768;
+  - a whole training step at batch 64, returning the loss and ten
+    gradients: 2448 KiB, was 4048. Most of what remains is its
+    results, 837 KiB of gradients, which the function builds and the
+    caller then receives by value.
+
+  Two kinds of value keep an array of their own: a result, which is
+  moved out of the function, and a value of at most 128 elements,
+  which the compiler holds in registers and which sharing would only
+  slow down. No function measured slower. The compiler that builds the
+  function checks the sharing: two values needed at once in one slot
+  would be two mutable borrows of it, and would not build.
+- The documentation of every emitted function states its footprint,
+  for example: "A call keeps 4804 elements in arrays on its stack,
+  4056 of them in 2 slots that values share in turn."
+- The text of every emitted function changes with these two entries,
+  so emit checked-in files again; a test that compares a file with a
+  fresh emission fails until then. Nothing else changes for a caller:
+  the signature, the `Fingerprint`, and the results are the same, bit
+  for bit, and a call allocates no more than before. A file written by
+  an earlier version still works.
+
 ## [0.15.0] - 2026-12-28
 
 ### Added
