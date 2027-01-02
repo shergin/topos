@@ -1351,8 +1351,8 @@ fn a_scatter_accumulates_a_deferred_operand_into_one_block() {
          let row = input_1[index_0];\n            \
          assert!(row < 4, \"a selection index is outside the vocabulary\");\n            \
          for index_1 in 0..3 {\n                \
-         let slot = &mut totals[row * 3 + index_1];\n                \
-         *slot = slot.clone() + (input_0[index_0 * 3 + index_1] * input_0[index_0 * 3 + index_1]).promote();\n            \
+         let total = &mut totals[row * 3 + index_1];\n                \
+         *total = total.clone() + (input_0[index_0 * 3 + index_1] * input_0[index_0 * 3 + index_1]).promote();\n            \
          }\n        \
          }\n        \
          totals.map(E::demote)\n    \
@@ -1371,8 +1371,8 @@ fn a_scatter_of_one_row_opens_no_row_loop() {
     let network = tape.into_network();
     let text = emitted_root(&network, root);
     assert!(text.contains("        let row = selection_1[0];\n"));
-    assert!(text.contains("            let slot = &mut totals[row * 3 + index_1];\n"));
-    assert!(text.contains("            *slot = slot.clone() + input_0[index_1].promote();\n"));
+    assert!(text.contains("            let total = &mut totals[row * 3 + index_1];\n"));
+    assert!(text.contains("            *total = total.clone() + input_0[index_1].promote();\n"));
     assert!(!text.contains("index_0"));
 }
 
@@ -1577,8 +1577,8 @@ fn a_scatter_through_a_leaf_into_one_row_binds_no_row() {
     let text = emitted_root(&network, root);
     assert_eq!(row_uses(&text), (0, 0));
     assert!(!text.contains("assert!"));
-    assert!(text.contains("let slot = &mut totals[index_1];"));
-    assert!(text.contains("*slot = slot.clone() + input_0[index_0 * 3 + index_1].promote();"));
+    assert!(text.contains("let total = &mut totals[index_1];"));
+    assert!(text.contains("*total = total.clone() + input_0[index_0 * 3 + index_1].promote();"));
 }
 
 /// Returns the text of a scatter of `operand` rows shaped `[2, 3]`

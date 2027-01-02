@@ -759,14 +759,14 @@ impl Emitter {
         self.line(
             depth,
             &format!(
-                "let slot = &mut totals[{}];",
+                "let total = &mut totals[{}];",
                 totals.position(Walk::Through(0, "row"))
             ),
         );
         self.line(
             depth,
             &format!(
-                "*slot = slot.clone() + {}.promote();",
+                "*total = total.clone() + {}.promote();",
                 operand.receiver(Walk::Nested)
             ),
         );

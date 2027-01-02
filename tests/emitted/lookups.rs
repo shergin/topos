@@ -44,8 +44,8 @@ pub fn lookups<E: topos::Element + Copy>(
         let row = input_0[0];
         assert!(row < 4, "a selection index is outside the vocabulary");
         for index_1 in 0..6 {
-            let slot = &mut totals[row * 6 + index_1];
-            *slot = slot.clone() + (parameter_2[6 + index_1] * parameter_2[12 + index_1]).promote();
+            let total = &mut totals[row * 6 + index_1];
+            *total = total.clone() + (parameter_2[6 + index_1] * parameter_2[12 + index_1]).promote();
         }
         totals.map(E::demote)
     };
@@ -99,8 +99,8 @@ pub fn lookups<E: topos::Element + Copy>(
             let row = selection_1[index_0];
             for index_1 in 0..2 {
                 for index_2 in 0..3 {
-                    let slot = &mut totals[row * 6 + index_1 * 3 + index_2];
-                    *slot = slot.clone() + (value_11[index_0 * 6 + index_1 * 3 + index_2] * value_11[index_0 * 6 + index_1 * 3 + index_2]).promote();
+                    let total = &mut totals[row * 6 + index_1 * 3 + index_2];
+                    *total = total.clone() + (value_11[index_0 * 6 + index_1 * 3 + index_2] * value_11[index_0 * 6 + index_1 * 3 + index_2]).promote();
                 }
             }
         }

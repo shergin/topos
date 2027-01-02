@@ -56,8 +56,8 @@ pub fn degenerate_lookups<E: topos::Element + Copy>(
         let mut totals: [E::Accumulator; 3] = std::array::from_fn(|_| E::zero().promote());
         for _ in 0..2 {
             for index_1 in 0..3 {
-                let slot = &mut totals[index_1];
-                *slot = slot.clone() + parameter_0[index_1].promote();
+                let total = &mut totals[index_1];
+                *total = total.clone() + parameter_0[index_1].promote();
             }
         }
         totals.map(E::demote)
@@ -137,8 +137,8 @@ pub fn degenerate_lookups<E: topos::Element + Copy>(
         for index_0 in 0..3 {
             let row = selection_11[index_0];
             for index_1 in 0..2 {
-                let slot = &mut totals[row * 2 + index_1];
-                *slot = slot.clone() + parameter_4[index_0 * 2 + index_1].promote();
+                let total = &mut totals[row * 2 + index_1];
+                *total = total.clone() + parameter_4[index_0 * 2 + index_1].promote();
             }
         }
         totals.map(E::demote)

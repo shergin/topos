@@ -174,8 +174,8 @@ pub fn embedding_portable<E: topos::Element + Copy>(
         for index_0 in 0..4 {
             let row = selection_1[index_0];
             for index_1 in 0..5 {
-                let slot = &mut totals[row * 5 + index_1];
-                *slot = slot.clone() + (leaf_37[0] + value_34[index_0 * 5 + index_1]).promote();
+                let total = &mut totals[row * 5 + index_1];
+                *total = total.clone() + (leaf_37[0] + value_34[index_0 * 5 + index_1]).promote();
             }
         }
         totals.map(E::demote)
@@ -197,8 +197,8 @@ pub fn embedding_portable<E: topos::Element + Copy>(
             let row = input_0[index_0];
             assert!(row < 7, "a selection index is outside the vocabulary");
             for index_1 in 0..5 {
-                let slot = &mut totals[row * 5 + index_1];
-                *slot = slot.clone() + (leaf_35[0] + value_34[index_0 * 5 + index_1]).promote();
+                let total = &mut totals[row * 5 + index_1];
+                *total = total.clone() + (leaf_35[0] + value_34[index_0 * 5 + index_1]).promote();
             }
         }
         totals.map(E::demote)
