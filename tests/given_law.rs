@@ -1,11 +1,11 @@
-//! The law of `Entry::given`, swept over every network of the Rust
+//! The law of `Entry::given`, swept over the networks of the Rust
 //! emission suite.
 //!
 //! Run an entry without a given, observing it, and feed the value it
 //! answers to the entry with the given: the results are the same
-//! bits. Every network is cut at every computed node its results
-//! depend on, one at a time, in `f64` and in `f32`. The bits are
-//! compared under the interpreter, `Numerics::Exact`, and
+//! bits. Every network but `deep` is cut at every computed node its
+//! results depend on, one at a time, in `f64` and in `f32`. The bits
+//! are compared under the interpreter, `Numerics::Exact`, and
 //! `Numerics::Portable`, the postures where the law is bitwise.
 //!
 //! The refusals, several givens at once, and the bookkeeping are
@@ -104,9 +104,16 @@ fn assert_law<E: Bits>(name: &str, case: &Case<E>, given: Symbol) {
     }
 }
 
-/// Sweeps the law over every case, cutting at every computed node.
+/// Sweeps the law over every case but `deep`, cutting at every
+/// computed node.
 fn sweep<E: Bits>() {
     for (name, case) in catalog::<E>() {
+        // `deep` exists for the stack its emitted function needs. It
+        // has no operation the other cases lack, and cutting its large
+        // values at every node costs ten seconds.
+        if name == "deep" {
+            continue;
+        }
         let cuts = computed(&case);
         assert!(!cuts.is_empty(), "{name} has nothing to cut");
         for given in cuts {

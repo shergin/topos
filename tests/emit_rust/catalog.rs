@@ -26,5 +26,14 @@ pub fn catalog<E: Literal>() -> Vec<(&'static str, Case<E>)> {
         ("named", cases::named()),
         ("reordered", cases::reordered()),
         ("sliced", cases::sliced()),
+        ("slot_pad", cases::slot_pad()),
+        ("slot_gather", cases::slot_gather()),
+        ("slot_fold", cases::slot_fold()),
+        ("slot_scatter", cases::slot_scatter()),
+        ("slot_skip", cases::slot_skip()),
+        ("slot_deferred", cases::slot_deferred()),
+        ("slot_view", cases::slot_view()),
+        ("slot_sum", cases::slot_sum()),
+        ("deep", cases::deep()),
     ]
 }

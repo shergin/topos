@@ -826,3 +826,260 @@ pub fn sliced<E: Literal>() -> Case<E> {
         gradients: Vec::new(),
     }
 }
+
+/// A padded value that takes a slot another value has filled.
+///
+/// The pad is as large as the first product and is written after that
+/// product's last read, so it inherits elements that are not zero in
+/// the columns it leaves as zeros.
+pub fn slot_pad<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let input = tape.input(ramp::<E>(&[12, 8], 1, 8.0));
+    let widening = tape.parameter(ramp::<E>(&[8, 24], 2, 16.0));
+    let narrowing = tape.parameter(ramp::<E>(&[24, 12], 3, 16.0));
+    let offsets = tape.parameter(ramp::<E>(&[12, 24], 4, 8.0));
+    let wide = input.matmul(widening);
+    let narrow = wide.matmul(narrowing);
+    let padded = narrow.pad(1, 5, 24);
+    let output = padded - offsets;
+    let (input, output) = (input.symbol(), output.symbol());
+    Case {
+        network: tape.into_network(),
+        inputs: vec![input],
+        selections: Vec::new(),
+        givens: Vec::new(),
+        roots: vec![output],
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// Rows gathered from a computed table into a slot another value has
+/// filled.
+pub fn slot_gather<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let rows = tape.input(selection::<E>(&[0; 16], 9));
+    let table = tape.parameter(ramp::<E>(&[9, 8], 1, 8.0));
+    let widening = tape.parameter(ramp::<E>(&[8, 32], 2, 16.0));
+    let narrowing = tape.parameter(ramp::<E>(&[32, 12], 3, 16.0));
+    let offsets = tape.parameter(ramp::<E>(&[16, 12], 4, 8.0));
+    let wide = table.matmul(widening);
+    let narrow = wide.matmul(narrowing);
+    let gathered = narrow.gather(rows);
+    let output = gathered - offsets;
+    let (rows, output) = (rows.symbol(), output.symbol());
+    Case {
+        network: tape.into_network(),
+        inputs: vec![rows],
+        selections: vec![rows],
+        givens: Vec::new(),
+        roots: vec![output],
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// Windows folded into a slot another value has filled.
+///
+/// The windows are two wide and start three apart, so every third
+/// position of the folded axis, and the last, belongs to no window
+/// and is a zero the fold itself has to store.
+pub fn slot_fold<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let input = tape.input(ramp::<E>(&[12, 8], 1, 8.0));
+    let widening = tape.parameter(ramp::<E>(&[8, 32], 2, 16.0));
+    let narrowing = tape.parameter(ramp::<E>(&[32, 16], 3, 16.0));
+    let offsets = tape.parameter(ramp::<E>(&[12, 16], 4, 8.0));
+    let wide = input.matmul(widening);
+    let narrow = wide.matmul(narrowing);
+    let windows = narrow.unfold(1, 2, 3, 1);
+    let folded = (windows * windows).fold(1, 2, 3, 1, 16);
+    let output = folded - offsets;
+    let (input, output) = (input.symbol(), output.symbol());
+    Case {
+        network: tape.into_network(),
+        inputs: vec![input],
+        selections: Vec::new(),
+        givens: Vec::new(),
+        roots: vec![output],
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// An embedding table moved against the recorded gradient of a loss,
+/// where the gradient scatters into a slot another value has filled.
+///
+/// The gradient is not a result: only the moved table is. The rows no
+/// token names are zeros the scatter itself has to store.
+pub fn slot_scatter<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let tokens = tape.input(selection::<E>(&[0; 6], 12));
+    let table = tape.parameter(ramp::<E>(&[12, 16], 1, 8.0));
+    let head = tape.parameter(ramp::<E>(&[16, 40], 2, 16.0));
+    let output = table.gather(tokens).matmul(head);
+    let loss = (output * output).sum();
+    let adjoints = tape.differentiate(loss, [table]);
+    let gradient = tape.resolve(adjoints.of(table.symbol()));
+    let moved = table - gradient;
+    let (tokens, moved) = (tokens.symbol(), moved.symbol());
+    Case {
+        network: tape.into_network(),
+        inputs: vec![tokens],
+        selections: vec![tokens],
+        givens: Vec::new(),
+        roots: vec![moved],
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// A skip connection: the first product is read again after three
+/// more of its size have been computed, and keeps its slot while they
+/// take turns in the others.
+pub fn slot_skip<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let input = tape.input(ramp::<E>(&[12, 8], 1, 8.0));
+    let encoder = tape.parameter(ramp::<E>(&[8, 16], 2, 16.0));
+    let weights = tape.parameter(ramp::<E>(&[16, 16], 3, 32.0));
+    let head = tape.parameter(ramp::<E>(&[16, 3], 4, 16.0));
+    let skipped = input.matmul(encoder);
+    let first = skipped.matmul(weights);
+    let second = first.matmul(weights);
+    let third = second.matmul(weights);
+    let output = (third + skipped).matmul(head);
+    let (input, output) = (input.symbol(), output.symbol());
+    Case {
+        network: tape.into_network(),
+        inputs: vec![input],
+        selections: Vec::new(),
+        givens: Vec::new(),
+        roots: vec![output],
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// A product read only by an elementwise chain that is recorded right
+/// after it and computed three products later, inside the statement
+/// that consumes the chain.
+pub fn slot_deferred<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let input = tape.input(ramp::<E>(&[12, 8], 1, 8.0));
+    let encoder = tape.parameter(ramp::<E>(&[8, 16], 2, 16.0));
+    let gate = tape.parameter(ramp::<E>(&[12, 16], 3, 8.0));
+    let other_encoder = tape.parameter(ramp::<E>(&[8, 16], 4, 16.0));
+    let weights = tape.parameter(ramp::<E>(&[16, 16], 5, 32.0));
+    let gated = input.matmul(encoder) * gate - gate;
+    let first = input.matmul(other_encoder);
+    let second = first.matmul(weights);
+    let third = second.matmul(weights);
+    let output = gated + third;
+    let (input, output) = (input.symbol(), output.symbol());
+    Case {
+        network: tape.into_network(),
+        inputs: vec![input],
+        selections: Vec::new(),
+        givens: Vec::new(),
+        roots: vec![output],
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// A result that is a transpose of a product no result returns whole:
+/// its elements are copied out after every other statement, so the
+/// product keeps its slot to the end of the function.
+pub fn slot_view<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let input = tape.input(ramp::<E>(&[12, 8], 1, 8.0));
+    let encoder = tape.parameter(ramp::<E>(&[8, 16], 2, 16.0));
+    let weights = tape.parameter(ramp::<E>(&[16, 16], 3, 32.0));
+    let head = tape.parameter(ramp::<E>(&[16, 3], 4, 16.0));
+    let viewed = input.matmul(encoder);
+    let transposed = viewed.permute([1, 0]);
+    let first = viewed.matmul(weights);
+    let second = first.matmul(weights);
+    let third = second.matmul(weights);
+    let output = third.matmul(head);
+    let (input, transposed) = (input.symbol(), transposed.symbol());
+    let output = output.symbol();
+    Case {
+        network: tape.into_network(),
+        inputs: vec![input],
+        selections: Vec::new(),
+        givens: Vec::new(),
+        roots: vec![transposed, output],
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// A sum over a transposed product, which the function first lays out
+/// in the order it sums.
+///
+/// The copy is written at the sum, long after the transpose it is
+/// named for, and the last product reads it again after two more
+/// products have been computed.
+pub fn slot_sum<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let input = tape.input(ramp::<E>(&[12, 8], 1, 8.0));
+    let encoder = tape.parameter(ramp::<E>(&[8, 16], 2, 16.0));
+    let weights = tape.parameter(ramp::<E>(&[16, 16], 3, 32.0));
+    let transposed = input.matmul(encoder).permute([1, 0]);
+    let first = weights.matmul(transposed);
+    let second = weights.matmul(first);
+    let total = transposed.sum();
+    let third = weights.matmul(second);
+    let fourth = weights.matmul(third);
+    let output = transposed - fourth;
+    let (input, total, output) = (input.symbol(), total.symbol(), output.symbol());
+    Case {
+        network: tape.into_network(),
+        inputs: vec![input],
+        selections: Vec::new(),
+        givens: Vec::new(),
+        roots: vec![total, output],
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}
+
+/// Sixteen ReLU layers over a batch of 768 rows, each computing two
+/// values of 12288 elements: a function whose values together are many
+/// times what it holds at once.
+///
+/// The values are that large for the builds without an optimizer. A
+/// product there costs the frame 12 to 16 KiB whatever its size,
+/// because the kernel is inlined at every call, and the values have
+/// to outweigh that for the run target to tell shared arrays from
+/// unshared ones by the stack a call needs.
+pub fn deep<E: Literal>() -> Case<E> {
+    let tape: Tape<E> = Tape::new();
+    let input = tape.input(ramp::<E>(&[768, 16], 1, 8.0));
+    let hidden = (0..16).fold(input, |hidden, layer| {
+        let weights = tape.parameter(ramp::<E>(&[16, 16], 10 + layer, 32.0));
+        hidden.matmul(weights).relu()
+    });
+    let head = tape.parameter(ramp::<E>(&[16, 1], 5, 16.0));
+    let output = hidden.matmul(head);
+    let (input, output) = (input.symbol(), output.symbol());
+    Case {
+        network: tape.into_network(),
+        inputs: vec![input],
+        selections: Vec::new(),
+        givens: Vec::new(),
+        roots: vec![output],
+        observes: Vec::new(),
+        loss: None,
+        gradients: Vec::new(),
+    }
+}

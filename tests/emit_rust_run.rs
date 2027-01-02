@@ -20,6 +20,11 @@
 //! is handed what a run of the whole recording computed there, and
 //! must return the bits of that same run.
 //!
+//! The `slot_` cases make each kind of writer store into an array that
+//! an earlier value has filled, and hold values across statements that
+//! reuse the others. The `deep` case also runs on a thread too small
+//! for an array per value.
+//!
 //! The target also installs a counting global allocator, which is
 //! what lets it prove that a call allocates nothing.
 
@@ -166,12 +171,49 @@ mod emitted {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/emitted/sliced_portable.rs"
     ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/slot_pad.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/slot_gather.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/slot_fold.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/slot_scatter.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/slot_skip.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/slot_deferred.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/slot_view.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/slot_sum.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/emitted/deep.rs"
+    ));
 }
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::array;
 use std::cell::Cell;
 use std::hint::black_box;
+use std::thread;
 
 use topos::{Numerics, Parameters, Plan, Sources, Tensor};
 
@@ -379,6 +421,25 @@ const SINGLE_ROWS: [[usize; 1]; FEEDS] = [[2], [0], [3], [1]];
 /// The fed token rows of `named`, by feed: distinct rows, a repeated
 /// row, and the first and the last row of the vocabulary.
 const NAMED_ROWS: [[usize; 3]; FEEDS] = [[3, 1, 4], [2, 2, 0], [0, 4, 0], [4, 3, 2]];
+
+/// The fed rows of `slot_gather`, by feed: every row of the table in
+/// turn, one row throughout, the rows backwards, and a mixture.
+const GATHERED_ROWS: [[usize; 16]; FEEDS] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3, 4, 5, 6],
+    [4; 16],
+    [8, 7, 6, 5, 4, 3, 2, 1, 0, 8, 7, 6, 5, 4, 3, 2],
+    [3, 3, 8, 0, 5, 5, 5, 1, 7, 2, 0, 8, 6, 6, 4, 1],
+];
+
+/// The fed token rows of `slot_scatter`, by feed. Each leaves at least
+/// half of the vocabulary unnamed, so that much of the gradient is
+/// zeros the scatter stores.
+const SCATTERED_ROWS: [[usize; 6]; FEEDS] = [
+    [1, 3, 5, 7, 9, 11],
+    [0, 0, 0, 0, 0, 0],
+    [10, 2, 10, 4, 2, 10],
+    [11, 0, 6, 6, 1, 0],
+];
 
 /// Returns the interpreter's feeds for the inputs `case` was called
 /// with.
@@ -889,6 +950,140 @@ fn reordered_runs<E: Bits>(
             returned,
         )
     });
+}
+
+fn slot_pad_runs<E: Bits>(oracle: Oracle, function: impl Fn(&Sources<E>, &[E; 96]) -> [E; 288]) {
+    let case = cases::slot_pad::<E>();
+    assert_case_conforms("slot_pad", &case, oracle, |sources, feed| {
+        let input = self::feed::<E, 96>(feed, 0);
+        let returned = vec![function(sources, &input).to_vec()];
+        (vec![Feed::Elements(input.to_vec())], returned)
+    });
+}
+
+fn slot_gather_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[usize; 16]) -> [E; 192],
+) {
+    let case = cases::slot_gather::<E>();
+    assert_case_conforms("slot_gather", &case, oracle, |sources, feed| {
+        let input = GATHERED_ROWS[feed];
+        let returned = vec![function(sources, &input).to_vec()];
+        (vec![Feed::Rows(input.to_vec())], returned)
+    });
+}
+
+fn slot_fold_runs<E: Bits>(oracle: Oracle, function: impl Fn(&Sources<E>, &[E; 96]) -> [E; 192]) {
+    let case = cases::slot_fold::<E>();
+    assert_case_conforms("slot_fold", &case, oracle, |sources, feed| {
+        let input = self::feed::<E, 96>(feed, 0);
+        let returned = vec![function(sources, &input).to_vec()];
+        (vec![Feed::Elements(input.to_vec())], returned)
+    });
+}
+
+fn slot_scatter_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[usize; 6]) -> [E; 192],
+) {
+    let case = cases::slot_scatter::<E>();
+    assert_case_conforms("slot_scatter", &case, oracle, |sources, feed| {
+        let input = SCATTERED_ROWS[feed];
+        let returned = vec![function(sources, &input).to_vec()];
+        (vec![Feed::Rows(input.to_vec())], returned)
+    });
+}
+
+fn slot_skip_runs<E: Bits>(oracle: Oracle, function: impl Fn(&Sources<E>, &[E; 96]) -> [E; 36]) {
+    let case = cases::slot_skip::<E>();
+    assert_case_conforms("slot_skip", &case, oracle, |sources, feed| {
+        let input = self::feed::<E, 96>(feed, 0);
+        let returned = vec![function(sources, &input).to_vec()];
+        (vec![Feed::Elements(input.to_vec())], returned)
+    });
+}
+
+fn slot_deferred_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[E; 96]) -> [E; 192],
+) {
+    let case = cases::slot_deferred::<E>();
+    assert_case_conforms("slot_deferred", &case, oracle, |sources, feed| {
+        let input = self::feed::<E, 96>(feed, 0);
+        let returned = vec![function(sources, &input).to_vec()];
+        (vec![Feed::Elements(input.to_vec())], returned)
+    });
+}
+
+fn slot_view_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[E; 96]) -> ([E; 192], [E; 36]),
+) {
+    let case = cases::slot_view::<E>();
+    assert_case_conforms("slot_view", &case, oracle, |sources, feed| {
+        let input = self::feed::<E, 96>(feed, 0);
+        let returned = arrays!(function(sources, &input); 0, 1);
+        (vec![Feed::Elements(input.to_vec())], returned)
+    });
+}
+
+fn slot_sum_runs<E: Bits>(
+    oracle: Oracle,
+    function: impl Fn(&Sources<E>, &[E; 96]) -> ([E; 1], [E; 192]),
+) {
+    let case = cases::slot_sum::<E>();
+    assert_case_conforms("slot_sum", &case, oracle, |sources, feed| {
+        let input = self::feed::<E, 96>(feed, 0);
+        let returned = arrays!(function(sources, &input); 0, 1);
+        (vec![Feed::Elements(input.to_vec())], returned)
+    });
+}
+
+fn deep_runs<E: Bits>(oracle: Oracle, function: impl Fn(&Sources<E>, &[E; 12288]) -> [E; 768]) {
+    let case = cases::deep::<E>();
+    assert_case_conforms("deep", &case, oracle, |sources, feed| {
+        let input = self::feed::<E, 12288>(feed, 0);
+        let returned = vec![function(sources, &input).to_vec()];
+        (vec![Feed::Elements(input.to_vec())], returned)
+    });
+}
+
+/// Calls `function`, emitted from the `deep` plan, on a thread whose
+/// stack holds half of the values the function computes, and asserts
+/// that it returns the interpreter's bits.
+///
+/// The 32 values of the layers would take 1536 KiB in `f32` and 3072
+/// KiB in `f64`, each in an array of its own. The stack is 768 KiB
+/// and 1536 KiB. The smallest stack a call survived on, measured on an
+/// M1 Pro without the optimizer, was 321 KiB and 465 KiB on a 1.100
+/// nightly, and 369 KiB and 513 KiB on Rust 1.88. The sources and the
+/// input are on the heap, so the stack serves the call alone.
+fn deep_runs_on_a_small_stack<E: Bits + Send + Sync>(
+    function: impl Fn(&Sources<E>, &[E; 12288]) -> [E; 768] + Sync,
+) {
+    let stack = 16 * 12288 * size_of::<E>();
+    let case = cases::deep::<E>();
+    let parameters = case.network.parameters();
+    let sources = case.exact_plan().sources(&parameters);
+    let input = Box::new(feed::<E, 12288>(0, 0));
+    let output = thread::scope(|scope| {
+        thread::Builder::new()
+            .stack_size(stack)
+            .spawn_scoped(scope, || function(&sources, &input))
+            .expect("the thread starts")
+            .join()
+            .expect("the call returns")
+    });
+    let fed = [Feed::Elements(input.to_vec())];
+    let run = case
+        .network
+        .forward(&parameters, interpreter_feeds(&case, &fed));
+    let expected = run.of(case.results()[0]);
+    assert!(
+        expected.iter().any(|element| element.widen() != 0.0),
+        "the layers pass nothing on, so equal bits would say nothing"
+    );
+    assert_bitwise("deep", "the interpreter", expected, &output);
 }
 
 /// Runs `function`, emitted from the `sliced` plan under `numerics`,
@@ -1403,6 +1598,110 @@ fn a_portable_emitted_slice_answers_the_whole_portable_plan_in_f64() {
 #[test]
 fn a_portable_emitted_slice_answers_the_whole_portable_plan_in_f32() {
     sliced_runs::<f32>(Numerics::Portable, emitted::sliced_portable);
+}
+
+#[test]
+fn slot_pad_conforms_in_f64() {
+    slot_pad_runs::<f64>(Oracle::Exact, emitted::slot_pad);
+}
+
+#[test]
+fn slot_pad_conforms_in_f32() {
+    slot_pad_runs::<f32>(Oracle::Exact, emitted::slot_pad);
+}
+
+#[test]
+fn slot_gather_conforms_in_f64() {
+    slot_gather_runs::<f64>(Oracle::Exact, emitted::slot_gather);
+}
+
+#[test]
+fn slot_gather_conforms_in_f32() {
+    slot_gather_runs::<f32>(Oracle::Exact, emitted::slot_gather);
+}
+
+#[test]
+fn slot_fold_conforms_in_f64() {
+    slot_fold_runs::<f64>(Oracle::Exact, emitted::slot_fold);
+}
+
+#[test]
+fn slot_fold_conforms_in_f32() {
+    slot_fold_runs::<f32>(Oracle::Exact, emitted::slot_fold);
+}
+
+#[test]
+fn slot_scatter_conforms_in_f64() {
+    slot_scatter_runs::<f64>(Oracle::Exact, emitted::slot_scatter);
+}
+
+#[test]
+fn slot_scatter_conforms_in_f32() {
+    slot_scatter_runs::<f32>(Oracle::Exact, emitted::slot_scatter);
+}
+
+#[test]
+fn slot_skip_conforms_in_f64() {
+    slot_skip_runs::<f64>(Oracle::Exact, emitted::slot_skip);
+}
+
+#[test]
+fn slot_skip_conforms_in_f32() {
+    slot_skip_runs::<f32>(Oracle::Exact, emitted::slot_skip);
+}
+
+#[test]
+fn slot_deferred_conforms_in_f64() {
+    slot_deferred_runs::<f64>(Oracle::Exact, emitted::slot_deferred);
+}
+
+#[test]
+fn slot_deferred_conforms_in_f32() {
+    slot_deferred_runs::<f32>(Oracle::Exact, emitted::slot_deferred);
+}
+
+#[test]
+fn slot_view_conforms_in_f64() {
+    slot_view_runs::<f64>(Oracle::Exact, emitted::slot_view);
+}
+
+#[test]
+fn slot_view_conforms_in_f32() {
+    slot_view_runs::<f32>(Oracle::Exact, emitted::slot_view);
+}
+
+#[test]
+fn slot_sum_conforms_in_f64() {
+    slot_sum_runs::<f64>(Oracle::Exact, emitted::slot_sum);
+}
+
+#[test]
+fn slot_sum_conforms_in_f32() {
+    slot_sum_runs::<f32>(Oracle::Exact, emitted::slot_sum);
+}
+
+#[test]
+fn deep_conforms_in_f64() {
+    deep_runs::<f64>(Oracle::Exact, emitted::deep);
+}
+
+#[test]
+fn deep_conforms_in_f32() {
+    deep_runs::<f32>(Oracle::Exact, emitted::deep);
+}
+
+/// A stack overflow kills the whole test binary instead of failing
+/// this test.
+#[test]
+fn a_deep_function_runs_on_a_small_stack_in_f64() {
+    deep_runs_on_a_small_stack::<f64>(emitted::deep);
+}
+
+/// A stack overflow kills the whole test binary instead of failing
+/// this test.
+#[test]
+fn a_deep_function_runs_on_a_small_stack_in_f32() {
+    deep_runs_on_a_small_stack::<f32>(emitted::deep);
 }
 
 #[test]
