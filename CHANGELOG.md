@@ -7,6 +7,21 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- The `llama` example generates through a one-token decode plan with a
+  key and value cache per layer, for TinyLlama and Llama 2 7B alike.
+  The caches are ordinary per-run inputs, a step returns only the rows
+  it adds, and the loop stores them. `tape` (f32) and `bf16` decode
+  this way; the new `full` engine keeps the loop that re-runs the
+  whole window for every token, as the baseline `tape` must reproduce.
+  A test in the example pins the two formulas bit for bit under
+  `Numerics::Exact` at toy scale, after every token of a full context,
+  with and without grouped key/value heads. On an M1 Pro with
+  `accelerate`, on random weights in TinyLlama's shapes, `tape` takes
+  about 140 ms/token and `full` about 1450; the decode engines have
+  not been run on the released weights yet.
+
 ## [0.15.0] - 2026-12-28
 
 ### Added

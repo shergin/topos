@@ -14,6 +14,11 @@ pub struct Family {
     /// The safetensors file names, in release order; a single-file
     /// checkpoint is a one-shard list.
     pub shards: &'static [&'static str],
+    /// How many tokens of context the recorded graph attends over: the
+    /// full window's length and the capacity of the decode caches. It
+    /// is this example's choice, below the 2048 and 4096 positions the
+    /// checkpoints were trained on.
+    pub context_len: usize,
     /// How many dimensions the residual stream has.
     pub embed_dim: usize,
     /// How many query heads split the stream.
@@ -33,6 +38,12 @@ impl Family {
         self.embed_dim / self.head_count
     }
 
+    /// Returns how many dimensions the key/value heads hold together:
+    /// the width of a key row, of a value row, and of their caches.
+    pub fn key_value_dim(&self) -> usize {
+        self.key_value_head_count * self.head_dim()
+    }
+
     /// Returns how many query heads read each key/value head.
     pub fn group_size(&self) -> usize {
         self.head_count / self.key_value_head_count
@@ -45,6 +56,7 @@ pub const TINYLLAMA: Family = Family {
     name: "tinyllama",
     source: "https://huggingface.co/TinyLlama/TinyLlama-1.1B-intermediate-step-1431k-3T/resolve/main",
     shards: &["model.safetensors"],
+    context_len: 256,
     embed_dim: 2048,
     head_count: 32,
     key_value_head_count: 4,
@@ -62,6 +74,7 @@ pub const LLAMA2_7B: Family = Family {
         "model-00001-of-00002.safetensors",
         "model-00002-of-00002.safetensors",
     ],
+    context_len: 256,
     embed_dim: 4096,
     head_count: 32,
     key_value_head_count: 32,

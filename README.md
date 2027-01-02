@@ -305,8 +305,8 @@ the ones topos loses, are in
 - **Not dynamic.** Shapes are fixed when the graph is recorded. A
   different shape is a different recording.
 - **Not a big-model runner.** The [Llama 2 7B example](examples/llama/)
-  loads and runs, at 7-8 seconds per token, because it re-runs its
-  whole window for each one. It is there to check the graph.
+  loads and runs, but every token reads all 13 GB of its weights, and
+  nothing quantizes them. It is there to check the graph.
 - **Not for emitting large models as Rust.** An emitted function keeps
   every value on the stack, and a large model can overflow it. A
   matrix product whose right operand has rows wider than 4 KiB (1024
