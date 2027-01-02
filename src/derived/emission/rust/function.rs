@@ -1087,7 +1087,7 @@ impl<E: Element> Plan<E> {
     /// each from the statement that writes it to the last statement
     /// that reads it. Two kinds of value keep an array of their own
     /// instead. A result does, because it is moved out of the
-    /// function. So does a value of at most 64 elements, which the
+    /// function. So does a value of at most 128 elements, which the
     /// compiler holds in registers and which sharing would only slow
     /// down. The function's documentation states how many elements a
     /// call keeps and how many of them are in slots.

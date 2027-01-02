@@ -2,7 +2,7 @@
 ///
 /// Emit it again instead of editing it.
 ///
-/// A call keeps 4804 elements in arrays on its stack, 4164 of them in 3 slots that values share in turn.
+/// A call keeps 4804 elements in arrays on its stack, 4056 of them in 2 slots that values share in turn.
 ///
 /// # Parameters
 /// - `sources`: the plan's packed parameters and leaves, from `Plan::sources`.
@@ -21,7 +21,6 @@ pub fn convolution<E: topos::Element + Copy>(
     let sources = sources.of(topos::Fingerprint::new(0x9fdd_cfdc_06fe_ab2b));
     let mut slot_0 = [E::zero(); 3456];
     let mut slot_1 = [E::zero(); 600];
-    let mut slot_2 = [E::zero(); 108];
 
     //    0  Input                             [2, 3, 8, 8]
     //    1  Parameter                         [4, 3, 3, 3]
@@ -77,7 +76,7 @@ pub fn convolution<E: topos::Element + Copy>(
 
     //    9  Permute        1  order=[1, 2, 3, 0] [3, 3, 3, 4]
     //   10  Reshape        9  shape=[27, 4]   [27, 4]
-    let value_10 = &mut slot_2;
+    let mut value_10 = [E::zero(); 108];
     for index_0 in 0..3 {
         for index_1 in 0..3 {
             for index_2 in 0..3 {
@@ -93,7 +92,7 @@ pub fn convolution<E: topos::Element + Copy>(
     topos::reference::multiply_into(
         &topos::GemmTask::new(
             value_8, [27, 1],
-            value_10, [4, 1],
+            &value_10, [4, 1],
             128, 27, 4,
         ),
         value_11,

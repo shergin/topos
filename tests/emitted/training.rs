@@ -2,7 +2,7 @@
 ///
 /// Emit it again instead of editing it.
 ///
-/// A call keeps 835 elements in arrays on its stack, 128 of them in 1 slot that values share in turn.
+/// A call keeps 835 elements in arrays on its stack.
 ///
 /// # Parameters
 /// - `sources`: the plan's packed parameters and leaves, from `Plan::sources`.
@@ -24,7 +24,6 @@ pub fn training<E: topos::Element + Copy>(
     input_1: &[E; 12],
 ) -> ([E; 1], [E; 128], [E; 16], [E; 48], [E; 3]) {
     let sources = sources.of(topos::Fingerprint::new(0x75f6_c3c6_8024_9762));
-    let mut slot_0 = [E::zero(); 128];
 
     //    0  Input                             [4, 8]
     //    1  Input                             [4, 3]
@@ -243,14 +242,14 @@ pub fn training<E: topos::Element + Copy>(
 
     //   64  Permute        0  order=[1, 0]    [8, 4]
     //   65  MatMul         64, 56             [8, 16]
-    let value_65 = &mut slot_0;
+    let mut value_65 = [E::zero(); 128];
     topos::reference::multiply_into(
         &topos::GemmTask::new(
             input_0, [1, 8],
             &value_56, [16, 1],
             8, 4, 16,
         ),
-        value_65,
+        &mut value_65,
     );
 
     //   68  Leaf                              [8, 16]

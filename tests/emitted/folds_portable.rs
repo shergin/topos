@@ -2,7 +2,7 @@
 ///
 /// Emit it again instead of editing it.
 ///
-/// A call keeps 2994 elements in arrays on its stack, 1893 of them in 4 slots that values share in turn.
+/// A call keeps 3120 elements in arrays on its stack, 1893 of them in 4 slots that values share in turn.
 ///
 /// # Parameters
 /// - `sources`: the plan's packed parameters and leaves, from `Plan::sources`.
@@ -44,8 +44,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     let parameter_4 = &sources[111..113];
 
     //    5  Pad            0  axis=2 start=1 full_extent=9 [1, 2, 9, 7]
-    let value_5 = slot_0.first_chunk_mut::<126>().expect("the slot holds the value");
-    value_5.fill(E::zero());
+    let mut value_5 = [E::zero(); 126];
     for index_1 in 0..2 {
         for index_2 in 0..7 {
             for index_3 in 0..7 {

@@ -3,13 +3,17 @@ use std::cmp::Reverse;
 /// The largest value, in elements, that keeps an array of its own in
 /// an emitted function.
 ///
-/// The compiler takes a small array apart and holds it in registers,
-/// and it does that worse for an array two values share. So a slot
-/// costs a small value time and saves the function almost no stack,
-/// while for a large value, which stays in memory either way, it is
-/// free. The bound is in elements because the emitted text is generic
-/// over its element.
-pub(super) const OWN_LIMIT: usize = 64;
+/// A slot saves a small value almost no stack and can cost it time:
+/// the compiler takes a small array apart and holds it in vector
+/// registers, and it does that worse for an array two values share.
+/// Measured on an M1 Pro, in `f32`, over dense networks of widths 8
+/// to 1024: sharing cost up to 8% on a 1.100 nightly and up to 3.5%
+/// on Rust 1.88, always in a network that held no value of more than
+/// 128 elements, and nothing measurable in any network that held a
+/// larger one. So this is the smallest bound that leaves every
+/// network that lost with the text it had before slots. It is in
+/// elements because the emitted text is generic over its element.
+pub(super) const OWN_LIMIT: usize = 128;
 
 /// One value of an emitted function that lives in a slot.
 ///
