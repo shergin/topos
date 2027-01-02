@@ -38,11 +38,22 @@ pub(super) enum Walk {
 pub(super) struct View {
     /// The name of the buffer in emitted code.
     buffer: String,
-    /// The length of the array the name binds by value, as a
-    /// materialized value does, or `None` when the name is a
-    /// reference to a slice.
-    owned: Option<usize>,
+    holder: Holder,
     layout: Layout,
+}
+
+/// What the name of a view's buffer is bound to in emitted code,
+/// which decides how the name is spelled where a slice is wanted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    /// A reference to a slice: an argument, or a span of the packed
+    /// sources.
+    Slice,
+    /// An array of this many elements, held by value: a result, or a
+    /// value too small to share a slot.
+    Array(usize),
+    /// A reference to an array in a slot: the tenant of this number.
+    Tenant(usize),
 }
 
 impl View {
@@ -51,18 +62,39 @@ impl View {
     pub(super) fn borrowed(buffer: String, layout: Layout) -> Self {
         Self {
             buffer,
-            owned: None,
+            holder: Holder::Slice,
             layout,
         }
     }
 
     /// Creates the contiguous view of `shape` over an array emitted
-    /// code holds by value: a materialized result.
+    /// code holds by value: a result, or a value too small to share a
+    /// slot.
     pub(super) fn owned(buffer: String, shape: Shape) -> Self {
         Self {
             buffer,
-            owned: Some(shape.volume()),
+            holder: Holder::Array(shape.volume()),
             layout: Layout::contiguous(shape),
+        }
+    }
+
+    /// Creates the contiguous view of `shape` over the array of the
+    /// tenant numbered `tenant`, which emitted code holds by
+    /// reference into its slot.
+    pub(super) fn slotted(buffer: String, tenant: usize, shape: Shape) -> Self {
+        Self {
+            buffer,
+            holder: Holder::Tenant(tenant),
+            layout: Layout::contiguous(shape),
+        }
+    }
+
+    /// Returns the number of the tenant whose array this view reads,
+    /// or `None` when the buffer is not in a slot.
+    pub(super) fn tenant(&self) -> Option<usize> {
+        match self.holder {
+            Holder::Tenant(tenant) => Some(tenant),
+            Holder::Slice | Holder::Array(_) => None,
         }
     }
 
@@ -75,7 +107,7 @@ impl View {
     pub(super) fn relaid(&self, layout: Layout) -> Self {
         Self {
             buffer: self.buffer.clone(),
-            owned: self.owned,
+            holder: self.holder,
             layout,
         }
     }
@@ -107,12 +139,13 @@ impl View {
     }
 
     /// Returns the name of the array this view covers exactly, or
-    /// `None` when the view is borrowed or reads the array through
-    /// anything but its own row-major order: the test for a value
-    /// that can be returned as it stands.
+    /// `None` when the name is a reference or the view reads the
+    /// array through anything but its own row-major order: the test
+    /// for a value that can be returned as it stands.
     pub(super) fn whole(&self) -> Option<&str> {
-        let exact =
-            self.owned == Some(self.layout.volume()) && self.layout.offset() == 0 && self.is_flat();
+        let exact = self.holder == Holder::Array(self.layout.volume())
+            && self.layout.offset() == 0
+            && self.is_flat();
         exact.then_some(self.buffer.as_str())
     }
 
@@ -178,16 +211,36 @@ impl View {
     /// Renders the buffer as a slice whose first element is this
     /// view's first logical element: the operand form the slice
     /// kernels take, with the strides passed beside it.
+    ///
+    /// A name that is already a reference is passed as it stands:
+    /// borrowing it again would hand the kernel a reference to a
+    /// reference, which does not coerce to a slice.
     pub(super) fn slice(&self) -> String {
         let mut rendered = String::new();
-        match (self.layout.offset(), self.owned) {
-            (0, None) => rendered.push_str(&self.buffer),
-            (0, Some(_)) => write!(rendered, "&{}", self.buffer).expect("writing to a string"),
+        match (self.layout.offset(), self.holder) {
+            (0, Holder::Slice | Holder::Tenant(_)) => rendered.push_str(&self.buffer),
+            (0, Holder::Array(_)) => {
+                write!(rendered, "&{}", self.buffer).expect("writing to a string");
+            }
             (offset, _) => {
                 write!(rendered, "&{}[{offset}..]", self.buffer).expect("writing to a string");
             }
         }
         rendered
+    }
+
+    /// Renders the whole buffer as the mutable slice a kernel writes
+    /// its output into.
+    ///
+    /// # Panics
+    /// Panics if the buffer is an argument or a span of the sources,
+    /// which emitted code never writes.
+    pub(super) fn slice_mut(&self) -> String {
+        match self.holder {
+            Holder::Array(_) => format!("&mut {}", self.buffer),
+            Holder::Tenant(_) => self.buffer.clone(),
+            Holder::Slice => panic!("emitted code writes only the arrays it declares"),
+        }
     }
 }
 

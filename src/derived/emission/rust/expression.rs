@@ -112,6 +112,18 @@ impl Expression {
         }
     }
 
+    /// Calls `visit` with every view this expression reads.
+    pub(super) fn each_view(&self, visit: &mut impl FnMut(&View)) {
+        match self {
+            Expression::Read(view) => visit(view),
+            Expression::Unary(_, operand) => operand.each_view(visit),
+            Expression::Binary(_, left, right) => {
+                left.each_view(visit);
+                right.each_view(visit);
+            }
+        }
+    }
+
     /// Returns whether the element of this expression changes with a
     /// step along `axis`: some view it reads moves along that axis.
     pub(super) fn advances(&self, axis: usize) -> bool {

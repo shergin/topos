@@ -4,6 +4,7 @@ use crate::payload::Layout;
 use crate::{Element, EmitError, MapOperation, Node, Numerics, Opcode, Plan, Shape, Symbol};
 
 use super::expression::{Binary, Expression, Reading, Unary};
+use super::slots::{OWN_LIMIT, Slots, Tenant};
 use super::view::{View, Walk};
 
 /// The row indices of a source that lookups read as a selection.
@@ -44,6 +45,25 @@ struct Emitter {
     /// compute it in passing, and the caller did not declare it a
     /// result.
     deferrable: Vec<bool>,
+    /// Per plan index, whether the node's array is moved out of the
+    /// function: a declared result, or the value a result reshapes.
+    /// Such a value keeps an array of its own.
+    returned: Vec<bool>,
+    /// The step being written: one per scheduled node, and one more
+    /// for the results copied out at the end.
+    step: usize,
+    /// The values that live in slots, in the order the body declares
+    /// them.
+    tenants: Vec<Tenant>,
+    /// Per tenant, the place in `body` of the statement that binds
+    /// its name to its slot.
+    pending: Vec<Pending>,
+    /// The elements of the arrays the body holds by value: the
+    /// results, and the values too small to share a slot.
+    own: usize,
+    /// The accumulators of the largest scatter, which are an array of
+    /// their own while it runs.
+    accumulators: usize,
     /// The function's arguments after the sources, as the schedule
     /// reaches their inputs. [`Emitter::signature`] puts them in the
     /// order the caller declared.
@@ -52,6 +72,23 @@ struct Emitter {
     /// Whether the last body line was a statement rather than a node
     /// comment, so comment groups are set off by a blank line.
     after_statement: bool,
+}
+
+/// The binding of one tenant that the body is still missing.
+///
+/// Which slot a tenant takes depends on the last read of every
+/// tenant, and that is known only when the body is complete. So the
+/// statement that binds a tenant's name is left out while the body is
+/// written and inserted afterwards. Nothing else in the text depends
+/// on the assignment.
+struct Pending {
+    /// The byte offset in the body that the binding is inserted at.
+    offset: usize,
+    /// The plan index the tenant is named for.
+    node: usize,
+    /// Whether the writer stores only some of the elements and counts
+    /// on zeros in the rest.
+    zeroed: bool,
 }
 
 /// One argument of an emitted function: the array a scheduled input
@@ -163,22 +200,169 @@ impl Emitter {
         }
     }
 
-    /// Writes the loop that computes `expression` into a fresh array
-    /// named for node `index`, and returns the array's view.
+    /// Returns whether a value of `volume` elements named for node
+    /// `index` lives in a slot: its array is not moved out of the
+    /// function, and it is too large to be worth an array of its own.
+    fn shares(&self, index: usize, volume: usize) -> bool {
+        !self.returned[index] && volume > OWN_LIMIT
+    }
+
+    /// Makes the value of `shape` named for node `index` a tenant
+    /// written at this step, and returns its view.
+    ///
+    /// The statement that binds the name is inserted at this place
+    /// once the slots are assigned. `zeroed` makes that statement
+    /// clear the array as well, because a slot holds the leftovers of
+    /// the value before.
+    fn tenant(&mut self, index: usize, shape: &Shape, zeroed: bool) -> View {
+        let tenant = self.tenants.len();
+        self.tenants.push(Tenant {
+            volume: shape.volume(),
+            written: self.step,
+            read: self.step,
+        });
+        self.pending.push(Pending {
+            offset: self.body.len(),
+            node: index,
+            zeroed,
+        });
+        self.after_statement = true;
+        View::slotted(format!("value_{index}"), tenant, shape.clone())
+    }
+
+    /// Declares the array of `shape` named for node `index`, which
+    /// the statements that follow fill, and returns its view.
+    ///
+    /// A result, and a value of at most [`OWN_LIMIT`] elements, is an
+    /// array of its own, zeroed where it is declared. Any other value
+    /// is the tenant of a slot. `zeroed` says that the writer stores
+    /// only some of the elements and counts on zeros in the rest,
+    /// which a fresh array has and a slot does not.
+    fn declare(&mut self, index: usize, shape: &Shape, zeroed: bool) -> View {
+        let volume = shape.volume();
+        if self.shares(index, volume) {
+            return self.tenant(index, shape, zeroed);
+        }
+        let name = format!("value_{index}");
+        self.line(0, &format!("let mut {name} = [E::zero(); {volume}];"));
+        self.own += volume;
+        View::owned(name, shape.clone())
+    }
+
+    /// Records that this step reads the value of node `index`: every
+    /// tenant under its expression is live through this step.
+    ///
+    /// A deferred chain is read where it is consumed and a view reads
+    /// its source's array, so the expression, not the node, says
+    /// which arrays a statement touches. A step that only defers or
+    /// relays its operand records the read early, which is harmless:
+    /// the consumer reads the same arrays again at a later step.
+    fn read(&mut self, index: usize) {
+        let Some(expression) = &self.values[index] else {
+            return;
+        };
+        let (tenants, step) = (&mut self.tenants, self.step);
+        expression.each_view(&mut |view| {
+            if let Some(tenant) = view.tenant() {
+                tenants[tenant].read = step;
+            }
+        });
+    }
+
+    /// Returns the body with every tenant's binding inserted at its
+    /// place, now that `slots` says where each tenant lives.
+    ///
+    /// A tenant as large as its slot borrows the slot whole, and a
+    /// smaller one borrows the slot's first elements as an array of
+    /// its own length, so a value has the array type it would have
+    /// alone. The compiler that builds the function then checks the
+    /// assignment: two tenants live at once in one slot are two
+    /// mutable borrows of it, and the function does not build.
+    fn bound(&self, slots: &Slots) -> String {
+        let mut body = String::with_capacity(self.body.len() + 96 * self.pending.len());
+        let mut copied = 0;
+        for (tenant, pending) in self.pending.iter().enumerate() {
+            body.push_str(&self.body[copied..pending.offset]);
+            copied = pending.offset;
+            let name = format!("value_{}", pending.node);
+            let slot = slots.of(tenant);
+            let volume = self.tenants[tenant].volume;
+            if volume == slots.sizes()[slot] {
+                writeln!(body, "    let {name} = &mut slot_{slot};")
+            } else {
+                writeln!(
+                    body,
+                    "    let {name} = slot_{slot}.first_chunk_mut::<{volume}>()\
+                     .expect(\"the slot holds the value\");"
+                )
+            }
+            .expect("writing to a string cannot fail");
+            if pending.zeroed {
+                writeln!(body, "    {name}.fill(E::zero());")
+                    .expect("writing to a string cannot fail");
+            }
+        }
+        body.push_str(&self.body[copied..]);
+        body
+    }
+
+    /// Returns the sentence of the function's documentation that
+    /// states what a call keeps on its stack: the elements of the
+    /// arrays the body declares, and how many of them are in slots.
+    ///
+    /// It counts what the text declares, so it is a fact about the
+    /// text and not a promise about the frame: the compiler adds its
+    /// own, and the caller receives the results once more.
+    fn footprint(&self, slots: &Slots) -> String {
+        let counted = |count: usize, unit: &str| match count {
+            1 => format!("1 {unit}"),
+            _ => format!("{count} {unit}s"),
+        };
+        let total = slots.volume() + self.own;
+        if total == 0 {
+            return "A call keeps no array on its stack.".to_string();
+        }
+        let mut sentence = format!(
+            "A call keeps {} in arrays on its stack",
+            counted(total, "element")
+        );
+        if !slots.sizes().is_empty() {
+            write!(
+                sentence,
+                ", {} of them in {} that values share in turn",
+                slots.volume(),
+                counted(slots.sizes().len(), "slot")
+            )
+            .expect("writing to a string cannot fail");
+        }
+        sentence.push('.');
+        if self.accumulators > 0 {
+            write!(
+                sentence,
+                " A scatter holds up to {} as well while it runs.",
+                counted(self.accumulators, "accumulator")
+            )
+            .expect("writing to a string cannot fail");
+        }
+        sentence
+    }
+
+    /// Writes the loop that computes `expression` into an array named
+    /// for node `index`, and returns the array's view.
     ///
     /// A flat loop serves when every operand reads in buffer order or
     /// reads one element; otherwise the loop nests one level per axis
     /// of extent above one and every operand spells its own strides.
     fn materialize(&mut self, index: usize, expression: &Expression, shape: &Shape) -> View {
-        let name = format!("value_{index}");
         let volume = shape.volume();
-        let output = View::owned(name.clone(), shape.clone());
         if volume == 1 {
+            let name = format!("value_{index}");
             let element = expression.render(Walk::First);
             self.line(0, &format!("let {name} = [{element}];"));
-            return output;
+            self.own += 1;
+            return View::owned(name, shape.clone());
         }
-        self.line(0, &format!("let mut {name} = [E::zero(); {volume}];"));
+        let output = self.declare(index, shape, false);
         let walk = expression.walk();
         let assignment = format!("{} = {};", output.element(walk), expression.render(walk));
         if walk == Walk::Flat {
@@ -217,24 +401,19 @@ impl Emitter {
                 strides[rank - 1]
             )
         };
-        let name = format!("value_{index}");
-        let output = View::owned(name.clone(), shape.clone());
         let (rows, columns) = (shape.axes()[rank - 2], shape.axes()[rank - 1]);
         let inner = left.layout().shape().axes()[rank - 1];
         let batch = looped(&Shape::new(shape.axes()[..rank - 2].iter().copied()));
+        let output = self.declare(index, shape, false);
         let product = if batch.is_empty() {
-            format!("&mut {name},")
+            format!("{},", output.slice_mut())
         } else {
             format!(
-                "&mut {name}[{}..][..{}],",
+                "&mut value_{index}[{}..][..{}],",
                 corner(&output).position(Walk::Nested),
                 rows * columns
             )
         };
-        self.line(
-            0,
-            &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
-        );
         let depth = self.open(0, &batch);
         self.line(depth, "topos::reference::multiply_into(");
         self.line(depth + 1, "&topos::GemmTask::new(");
@@ -272,6 +451,7 @@ impl Emitter {
         }
         self.line(1, "[E::demote(total)]");
         self.line(0, "};");
+        self.own += 1;
         View::owned(name, Shape::scalar())
     }
 
@@ -293,15 +473,10 @@ impl Emitter {
         axis: usize,
         shape: &Shape,
     ) -> View {
-        let name = format!("value_{index}");
-        let output = View::owned(name.clone(), shape.clone());
+        let output = self.declare(index, shape, false);
         // The output as the loops below address it: through the
         // operand's axes, with the reduced axis moving nothing.
         let target = output.relaid(output.layout().broadcast_along(axis, source));
-        self.line(
-            0,
-            &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
-        );
         let kept: Vec<(usize, usize)> = looped(source)
             .into_iter()
             .filter(|&(position, _)| position != axis)
@@ -346,12 +521,7 @@ impl Emitter {
         shape: &Shape,
         normalized: bool,
     ) -> View {
-        let name = format!("value_{index}");
-        let output = View::owned(name.clone(), shape.clone());
-        self.line(
-            0,
-            &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
-        );
+        let output = self.declare(index, shape, false);
         let kept: Vec<(usize, usize)> = looped(source)
             .into_iter()
             .filter(|&(position, _)| position != axis)
@@ -420,7 +590,8 @@ impl Emitter {
     /// The window of the output the operand lands in is a narrowed
     /// view of it, so one loop nest over the operand's shape fills
     /// it; everything outside the window keeps the zero the array
-    /// starts with.
+    /// starts with. A slot starts with the value before it instead,
+    /// so a padded tenant is cleared first.
     fn pad(
         &mut self,
         index: usize,
@@ -430,13 +601,8 @@ impl Emitter {
         start: usize,
         shape: &Shape,
     ) -> View {
-        let name = format!("value_{index}");
-        let output = View::owned(name.clone(), shape.clone());
+        let output = self.declare(index, shape, true);
         let window = output.relaid(output.layout().narrow(axis, start, source.axes()[axis]));
-        self.line(
-            0,
-            &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
-        );
         let depth = self.open(0, &looped(source));
         self.line(
             depth,
@@ -521,16 +687,11 @@ impl Emitter {
     /// the table's row `selection[i]`.
     fn gather(&mut self, index: usize, table: &View, selection: usize, shape: &Shape) -> View {
         let selection = &self.selected(selection, table);
-        let name = format!("value_{index}");
-        let output = View::owned(name.clone(), shape.clone());
         let trailing: Vec<(usize, usize)> = looped(shape)
             .into_iter()
             .filter(|&(axis, _)| axis != 0)
             .collect();
-        self.line(
-            0,
-            &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
-        );
+        let output = self.declare(index, shape, false);
         let rows = self.select(0, selection, table, true);
         let depth = self.open(rows, &trailing);
         self.line(
@@ -555,6 +716,12 @@ impl Emitter {
     /// order, demoted once at the end, as the interpreter scatters.
     /// Each operand element is read once, so a deferred operand is
     /// computed in passing.
+    ///
+    /// The accumulators are an array of their own inside one block,
+    /// because their type is the element's accumulator and not the
+    /// element. A scattered value that keeps its own array is that
+    /// block's value; a tenant is bound before the block and takes
+    /// every total at its end.
     fn scatter(
         &mut self,
         index: usize,
@@ -564,19 +731,27 @@ impl Emitter {
         shape: &Shape,
     ) -> View {
         let name = format!("value_{index}");
+        let volume = shape.volume();
         let totals = View::owned("totals".to_string(), shape.clone());
         let selection = &self.selected(selection, &totals);
         let trailing: Vec<(usize, usize)> = looped(source)
             .into_iter()
             .filter(|&(axis, _)| axis != 0)
             .collect();
-        self.line(0, &format!("let {name} = {{"));
+        self.accumulators = self.accumulators.max(volume);
+        let tenant = if self.shares(index, volume) {
+            let tenant = self.tenant(index, shape, false);
+            self.line(0, "{");
+            Some(tenant)
+        } else {
+            self.line(0, &format!("let {name} = {{"));
+            None
+        };
         self.line(
             1,
             &format!(
-                "let mut totals: [E::Accumulator; {}] = \
-                 std::array::from_fn(|_| E::zero().promote());",
-                shape.volume()
+                "let mut totals: [E::Accumulator; {volume}] = \
+                 std::array::from_fn(|_| E::zero().promote());"
             ),
         );
         let rows = self.select(1, selection, &totals, operand.advances(0));
@@ -596,9 +771,20 @@ impl Emitter {
             ),
         );
         self.close(1, depth);
-        self.line(1, "totals.map(E::demote)");
-        self.line(0, "};");
-        View::owned(name, shape.clone())
+        let Some(tenant) = tenant else {
+            self.line(1, "totals.map(E::demote)");
+            self.line(0, "};");
+            self.own += volume;
+            return View::owned(name, shape.clone());
+        };
+        self.line(
+            1,
+            &format!("for (element, total) in {name}.iter_mut().zip(&totals) {{"),
+        );
+        self.line(2, "*element = E::demote(total.clone());");
+        self.line(1, "}");
+        self.line(0, "}");
+        tenant
     }
 
     /// Writes the windows of `operand`, shaped `source` with a
@@ -623,8 +809,7 @@ impl Emitter {
     ) -> View {
         let (axis, step, dilation) = window;
         let (count, size) = (source.axes()[axis], source.axes()[axis + 1]);
-        let name = format!("value_{index}");
-        let output = View::owned(name.clone(), shape.clone());
+        let output = self.declare(index, shape, false);
         // The output as the loops below address it: through the
         // operand's axes, with the size axis moving nothing.
         let widened = Shape::new(
@@ -641,10 +826,6 @@ impl Emitter {
             .filter(|&(position, _)| position != axis && position != axis + 1)
             .partition(|&(position, _)| position < axis);
 
-        self.line(
-            0,
-            &format!("let mut {name} = [E::zero(); {}];", shape.volume()),
-        );
         let folded = self.open(0, &outer);
         self.line(
             folded,
@@ -899,11 +1080,27 @@ impl<E: Element> Plan<E> {
     /// allows the style lints, because its formatting is the
     /// emitter's.
     ///
-    /// Every materialized value is a stack array, so a call's stack
-    /// use is at most the summed volume of the scheduled nodes, and
-    /// less wherever a chain fuses or a layout operation writes
-    /// nothing. That suits the small models the function exists for,
-    /// and is the limit on larger ones.
+    /// Every materialized value lives in an array on the stack, and
+    /// the function keeps the arrays it needs at once, not one per
+    /// value. A value is the tenant of a *slot*: an array declared on
+    /// the function's first lines that holds one value after another,
+    /// each from the statement that writes it to the last statement
+    /// that reads it. Two kinds of value keep an array of their own
+    /// instead. A result does, because it is moved out of the
+    /// function. So does a value of at most 64 elements, which the
+    /// compiler holds in registers and which sharing would only slow
+    /// down. The function's documentation states how many elements a
+    /// call keeps and how many of them are in slots.
+    ///
+    /// The compiler that builds the function checks the slots. A
+    /// tenant borrows its slot mutably for as long as it is read, so
+    /// two tenants live at once in one slot would be two mutable
+    /// borrows of it, and the function would not build.
+    ///
+    /// What is left is the limit on a large function: its results,
+    /// which the caller receives by value and so holds once more.
+    /// Bind the returned tuple whole and borrow its fields, because
+    /// destructuring it into names copies every result again.
     ///
     /// # Parameters
     /// - `name`: The name of the function.
@@ -947,6 +1144,22 @@ impl<E: Element> Plan<E> {
             .iter()
             .map(|symbol| symbol.id.index())
             .collect();
+        // A result is moved out of the function, so it is never a
+        // tenant. Neither is the value a result reshapes: a reshape
+        // writes no code, and the result is that value's own array,
+        // returned as it stands.
+        let mut returned = vec![false; self.len()];
+        for &result in self.results() {
+            let mut symbol = result;
+            loop {
+                returned[symbol.id.index()] = true;
+                let node = self.node(symbol);
+                if !matches!(node.opcode(), Opcode::Reshape { .. }) {
+                    break;
+                }
+                symbol = node.operands()[0];
+            }
+        }
 
         // Deferral: a node stays an expression when its one consumer
         // can compute it in passing. Two readers would compute it
@@ -978,6 +1191,12 @@ impl<E: Element> Plan<E> {
                 Numerics::Portable | Numerics::Fast => Reading::Fast,
             },
             deferrable,
+            returned,
+            step: 0,
+            tenants: Vec::new(),
+            pending: Vec::new(),
+            own: 0,
+            accumulators: 0,
             arguments: Vec::new(),
             body: String::new(),
             after_statement: false,
@@ -987,11 +1206,15 @@ impl<E: Element> Plan<E> {
         let mut selection_spans = self.selection_spans().into_iter();
         let mut reads_sources = false;
 
-        for node in self.nodes() {
+        for (step, node) in self.nodes().enumerate() {
             let index = node.symbol().id.index();
             let shape = node.shape();
             let volume = shape.volume();
             emitter.comment(&node);
+            emitter.step = step;
+            for operand in node.operands() {
+                emitter.read(operand.id.index());
+            }
 
             let unary = |emitter: &Emitter, operation: Unary| {
                 Expression::Unary(operation, Box::new(emitter.operand(&node, 0).clone()))
@@ -1126,8 +1349,9 @@ impl<E: Element> Plan<E> {
                         // in logical order, as the interpreter does.
                         None => {
                             let source = view.layout().shape().clone();
-                            emitter.materialize(index, &Expression::Read(view), &source);
-                            Expression::Read(View::owned(format!("value_{index}"), shape.clone()))
+                            let copied =
+                                emitter.materialize(index, &Expression::Read(view), &source);
+                            Expression::Read(copied.relaid(Layout::contiguous(shape.clone())))
                         }
                     }
                 }
@@ -1234,11 +1458,15 @@ impl<E: Element> Plan<E> {
 
         // Results in declared order. A result that is still a view —
         // a source returned as it stands, a window of another value —
-        // is copied into an array of its own shape.
+        // is copied into an array of its own shape. The copies are a
+        // step of their own, after every node, so a tenant that a
+        // result views keeps its slot to the end of the function.
+        emitter.step += 1;
         let mut returned: Vec<String> = Vec::new();
         let mut return_types: Vec<String> = Vec::new();
         let mut return_notes: Vec<String> = Vec::new();
         for &index in &results {
+            emitter.read(index);
             let shape = self.shapes()[index].clone();
             let expression = emitter.values[index]
                 .clone()
@@ -1266,6 +1494,7 @@ impl<E: Element> Plan<E> {
             return_notes.push(format!("node {index}, shaped `{shape}`"));
         }
 
+        let slots = Slots::assign(&emitter.tenants);
         let fingerprint = self.fingerprint();
         let grouped = |items: &[String]| match items {
             [single] => single.clone(),
@@ -1283,6 +1512,8 @@ impl<E: Element> Plan<E> {
         ));
         put("///");
         put("/// Emit it again instead of editing it.");
+        put("///");
+        put(&format!("/// {}", emitter.footprint(&slots)));
         put("///");
         put("/// # Parameters");
         put("/// - `sources`: the plan's packed parameters and leaves, from `Plan::sources`.");
@@ -1340,8 +1571,11 @@ impl<E: Element> Plan<E> {
         } else {
             put(&format!("    let _ = {stamp}"));
         }
+        for (slot, size) in slots.sizes().iter().enumerate() {
+            put(&format!("    let mut slot_{slot} = [E::zero(); {size}];"));
+        }
         put("");
-        text.push_str(&emitter.body);
+        text.push_str(&emitter.bound(&slots));
         if !emitter.body.is_empty() {
             text.push('\n');
         }

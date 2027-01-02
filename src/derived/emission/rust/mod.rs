@@ -40,6 +40,7 @@ mod expression;
 mod function;
 mod out_dir;
 mod readings;
+mod slots;
 mod sources;
 mod view;
 

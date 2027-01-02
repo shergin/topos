@@ -1,11 +1,16 @@
 use crate::Shape;
 use crate::payload::Layout;
 
-use super::{View, Walk};
+use super::{Holder, View, Walk};
 
 /// Returns a borrowed view named `a` through `layout`.
 fn borrowed(layout: Layout) -> View {
     View::borrowed("a".to_string(), layout)
+}
+
+/// Returns the view of tenant 3, named `value_1`, shaped `axes`.
+fn slotted<const RANK: usize>(axes: [usize; RANK]) -> View {
+    View::slotted("value_1".to_string(), 3, Shape::new(axes))
 }
 
 /// Returns the row-major layout of `axes`.
@@ -183,13 +188,13 @@ fn relaying_keeps_the_buffer_and_the_ownership() {
     let layout = owned.layout().permute(&[1, 0]);
     let relaid = owned.relaid(layout.clone());
     assert_eq!(relaid.buffer, "value_1");
-    assert_eq!(relaid.owned, Some(6));
+    assert_eq!(relaid.holder, Holder::Array(6));
     assert_eq!(relaid.layout(), &layout);
 
     let view = borrowed(contiguous([2, 3]));
     let relaid = view.relaid(layout.clone());
     assert_eq!(relaid.buffer, "a");
-    assert_eq!(relaid.owned, None);
+    assert_eq!(relaid.holder, Holder::Slice);
     assert_eq!(relaid.slice(), "a");
 }
 
@@ -315,4 +320,67 @@ fn an_axis_advances_only_when_it_moves_the_buffer() {
     let broadcast = borrowed(contiguous([3]).broadcast_along(0, &Shape::new([4, 3])));
     assert!(!broadcast.advances(0));
     assert!(broadcast.advances(1));
+}
+
+#[test]
+fn a_slotted_view_reads_its_tenant_in_row_major_order() {
+    let view = slotted([2, 3]);
+    assert_eq!(view.tenant(), Some(3));
+    assert_eq!(view.layout(), &contiguous([2, 3]));
+    assert_eq!(view.element(Walk::Flat), "value_1[index]");
+}
+
+#[test]
+fn only_a_slotted_view_has_a_tenant() {
+    assert_eq!(borrowed(contiguous([2, 3])).tenant(), None);
+    let owned = View::owned("value_1".to_string(), Shape::new([2, 3]));
+    assert_eq!(owned.tenant(), None);
+}
+
+#[test]
+fn a_slotted_slice_is_the_name() {
+    let view = slotted([2, 3]);
+    assert_eq!(view.slice(), "value_1");
+    assert_eq!(view.slice_from(Walk::First), "value_1");
+}
+
+#[test]
+fn a_slotted_slice_with_an_offset_starts_at_the_offset() {
+    let view = slotted([10]);
+    let tail = view.relaid(view.layout().narrow(0, 7, 3));
+    assert_eq!(tail.slice(), "&value_1[7..]");
+}
+
+#[test]
+fn a_mutable_slice_of_an_array_borrows_it() {
+    let view = View::owned("value_1".to_string(), Shape::new([2, 3]));
+    assert_eq!(view.slice_mut(), "&mut value_1");
+}
+
+#[test]
+fn a_mutable_slice_of_a_tenant_is_the_name() {
+    assert_eq!(slotted([2, 3]).slice_mut(), "value_1");
+}
+
+#[test]
+#[should_panic(expected = "emitted code writes only the arrays it declares")]
+fn a_mutable_slice_of_a_borrowed_view_is_refused() {
+    borrowed(contiguous([2, 3])).slice_mut();
+}
+
+#[test]
+fn a_slotted_view_is_never_whole() {
+    let view = slotted([2, 3]);
+    assert_eq!(view.layout().offset(), 0);
+    assert!(view.layout().is_contiguous());
+    assert_eq!(view.whole(), None);
+}
+
+#[test]
+fn relaying_a_slotted_view_keeps_its_tenant() {
+    let view = slotted([2, 3]);
+    let relaid = view.relaid(view.layout().permute(&[1, 0]));
+    assert_eq!(relaid.holder, Holder::Tenant(3));
+    assert_eq!(relaid.tenant(), Some(3));
+    assert_eq!(relaid.buffer, "value_1");
 }

@@ -379,3 +379,35 @@ fn a_fast_call_is_an_operand_without_parentheses() {
         "a[index].fast(topos::MapOperation::Tanh).fast(topos::MapOperation::Exp)"
     );
 }
+
+/// Returns the first element of every view `expression` visits, in
+/// the order it visits them.
+fn visited(expression: &Expression) -> Vec<String> {
+    let mut elements = Vec::new();
+    expression.each_view(&mut |view| elements.push(view.element(Walk::First)));
+    elements
+}
+
+#[test]
+fn a_read_visits_its_own_view() {
+    assert_eq!(visited(&read("a")), ["a[0]"]);
+}
+
+#[test]
+fn a_unary_visits_the_view_of_its_operand() {
+    assert_eq!(visited(&unary(Unary::Neg, read("a"))), ["a[0]"]);
+}
+
+#[test]
+fn a_nested_binary_visits_every_view_once_from_left_to_right() {
+    let left = binary(Binary::Mul, read("a"), unary(Unary::Neg, read("b")));
+    let right = binary(Binary::Sub, read("c"), read("d"));
+    let sum = binary(Binary::Add, left, right);
+    assert_eq!(visited(&sum), ["a[0]", "b[0]", "c[0]", "d[0]"]);
+}
+
+#[test]
+fn a_view_read_twice_is_visited_at_each_read() {
+    let square = binary(Binary::Mul, read("a"), read("a"));
+    assert_eq!(visited(&square), ["a[0]", "a[0]"]);
+}

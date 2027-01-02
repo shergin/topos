@@ -2,6 +2,8 @@
 ///
 /// Emit it again instead of editing it.
 ///
+/// A call keeps 102 elements in arrays on its stack. A scatter holds up to 24 accumulators as well while it runs.
+///
 /// # Parameters
 /// - `sources`: the plan's packed parameters and leaves, from `Plan::sources`.
 /// - `input_0`: node 0, the row indices of a selection shaped `[1, 4]`.

@@ -1,5 +1,7 @@
 use crate::{Element, EmitError, MapOperation, Network, Numerics, Plan, Symbol, Tape, Tensor};
 
+use super::super::slots::OWN_LIMIT;
+
 /// Returns how many lines of `text` contain `fragment`.
 fn lines_containing(text: &str, fragment: &str) -> usize {
     text.lines().filter(|line| line.contains(fragment)).count()
@@ -51,7 +53,7 @@ fn names(line: &str, name: &str) -> bool {
         .any(|word| word == name)
 }
 
-/// Asserts that every named loop index of `text` is read inside its
+/// Asserts that every name a loop of `text` binds is read inside its
 /// loop: the lines after the header, up to the brace that closes it at
 /// the header's indentation.
 fn assert_every_loop_index_is_read(text: &str) {
@@ -61,8 +63,9 @@ fn assert_every_loop_index_is_read(text: &str) {
         let Some(rest) = trimmed.strip_prefix("for ") else {
             continue;
         };
-        let name = rest.split(' ').next().expect("a loop names its index");
-        if name == "_" {
+        // A loop binds one name, or a pair in parentheses.
+        let (pattern, _) = rest.split_once(" in ").expect("a loop names its index");
+        if pattern == "_" {
             continue;
         }
         let indent = line.len() - trimmed.len();
@@ -70,10 +73,13 @@ fn assert_every_loop_index_is_read(text: &str) {
         let body = lines[number + 1..]
             .iter()
             .take_while(|later| **later != closing);
-        let read = body
+        let body: Vec<&&str> = body
             .filter(|later| !later.trim_start().starts_with("//"))
-            .any(|later| names(later, name));
-        assert!(read, "the loop index `{name}` is never read in:\n{text}");
+            .collect();
+        for name in pattern.trim_matches(['(', ')']).split(", ") {
+            let read = body.iter().any(|later| names(later, name));
+            assert!(read, "the loop index `{name}` is never read in:\n{text}");
+        }
     }
 }
 
@@ -91,7 +97,12 @@ fn assert_every_mutable_binding_is_written(text: &str) {
             .collect();
         let assigned = format!("{name} = ");
         let stored = format!("{name}[");
-        let lent = [format!("&mut {name},"), format!("&mut {name}[")];
+        let lent = [
+            format!("&mut {name},"),
+            format!("&mut {name}["),
+            format!("&mut {name};"),
+            format!("{name}.first_chunk_mut::<"),
+        ];
         let written = lines[number + 1..].iter().any(|later| {
             let later = later.trim_start();
             later.starts_with(&assigned)
@@ -2087,4 +2098,356 @@ fn a_slice_emits_the_text_of_the_same_function_recorded_over_an_input() {
             emitted_with(&recorded, &[(input, "hidden")])
         );
     }
+}
+
+/// The volume of the smallest value that lives in a slot.
+const SHARED: usize = OWN_LIMIT + 1;
+
+/// Returns the plan indices of the tenants `text` binds to slot
+/// `slot`, in order.
+fn tenants(text: &str, slot: usize) -> Vec<usize> {
+    let whole = format!("&mut slot_{slot};");
+    let part = format!("slot_{slot}.first_chunk_mut::<");
+    text.lines()
+        .filter_map(|line| line.strip_prefix("    let value_")?.split_once(" = "))
+        .filter(|(_, bound)| *bound == whole || bound.starts_with(&part))
+        .map(|(node, _)| node.parse().expect("a value is named for its node"))
+        .collect()
+}
+
+/// Returns the number of slots `text` declares.
+fn slots(text: &str) -> usize {
+    lines_containing(text, "    let mut slot_")
+}
+
+/// Returns the slot that `text` binds the value of node `index` to.
+fn slot_of(text: &str, index: usize) -> usize {
+    (0..slots(text))
+        .find(|&slot| tenants(text, slot).contains(&index))
+        .expect("the value is a tenant")
+}
+
+/// Returns the text of the sum of `x matmul w` for an input of `rows`
+/// rows and one column: the product is node 2 and holds `rows`
+/// elements.
+fn summed_product(rows: usize) -> String {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([rows, 1], vec![0.0; rows]));
+    let weights = tape.parameter(Tensor::new([1, 1], [0.0]));
+    let root = x.matmul(weights).sum().symbol();
+    emitted_root(&tape.into_network(), root)
+}
+
+/// Returns the text of the sum of `x matmul w matmul w matmul w
+/// matmul w` for an input of `rows` rows and one column: the products
+/// are nodes 2 to 5 and hold `rows` elements each.
+fn product_chain(rows: usize) -> String {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([rows, 1], vec![0.0; rows]));
+    let weights = tape.parameter(Tensor::new([1, 1], [0.0]));
+    let products = x
+        .matmul(weights)
+        .matmul(weights)
+        .matmul(weights)
+        .matmul(weights);
+    let root = products.sum().symbol();
+    emitted_root(&tape.into_network(), root)
+}
+
+#[test]
+fn a_value_at_the_limit_keeps_its_own_array() {
+    let text = summed_product(OWN_LIMIT);
+    assert!(text.contains(&format!(
+        "    let mut value_2 = [E::zero(); {OWN_LIMIT}];\n"
+    )));
+    assert!(!text.contains("slot_"));
+}
+
+#[test]
+fn a_value_over_the_limit_is_a_tenant() {
+    let text = summed_product(SHARED);
+    assert!(text.contains(&format!("    let mut slot_0 = [E::zero(); {SHARED}];\n")));
+    assert!(text.contains("    let value_2 = &mut slot_0;\n"));
+    assert!(!text.contains("let mut value_2"));
+}
+
+#[test]
+fn a_large_result_is_never_a_tenant() {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([SHARED, 1], vec![0.0; SHARED]));
+    let weights = tape.parameter(Tensor::new([1, 1], [0.0]));
+    let root = x.matmul(weights).symbol();
+    let text = emitted_root(&tape.into_network(), root);
+    assert!(text.contains(&format!("    let mut value_2 = [E::zero(); {SHARED}];\n")));
+    assert!(!text.contains("slot_"));
+}
+
+#[test]
+fn a_large_value_a_result_reshapes_is_returned_as_it_stands() {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([SHARED, 1], vec![0.0; SHARED]));
+    let weights = tape.parameter(Tensor::new([1, 1], [0.0]));
+    let root = x.matmul(weights).reshape([SHARED]).symbol();
+    let text = emitted_root(&tape.into_network(), root);
+    assert!(text.contains(&format!("    let mut value_2 = [E::zero(); {SHARED}];\n")));
+    assert!(!text.contains("slot_"));
+    assert!(!text.contains("is a view: its elements are copied out"));
+    assert!(text.ends_with("    value_2\n}\n"));
+}
+
+#[test]
+fn a_chain_of_large_products_takes_turns_in_two_slots() {
+    let text = product_chain(SHARED);
+    assert_eq!(slots(&text), 2);
+    assert_eq!(tenants(&text, 0), [2, 4]);
+    assert_eq!(tenants(&text, 1), [3, 5]);
+}
+
+#[test]
+fn the_slots_are_declared_between_the_sources_and_the_first_node() {
+    let text = product_chain(SHARED);
+    let stamp = text.find("sources.of(").expect("the sources are read");
+    let first = text.find("let mut slot_0").expect("slot 0 is declared");
+    let last = text.find("let mut slot_1").expect("slot 1 is declared");
+    assert!(stamp < first);
+    assert!(first < last);
+    assert!(last < listing(&text, 0));
+}
+
+#[test]
+fn a_tenant_smaller_than_its_slot_borrows_its_first_elements() {
+    // Node 4 is twice as large as the products after it. Node 6 takes
+    // its slot, and node 5, live beside it, opens one of its own size.
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([SHARED, 1], vec![0.0; SHARED]));
+    let widening = tape.parameter(Tensor::new([1, 2], [0.0; 2]));
+    let narrowing = tape.parameter(Tensor::new([2, 1], [0.0; 2]));
+    let weights = tape.parameter(Tensor::new([1, 1], [0.0]));
+    let wide = x.matmul(widening);
+    let root = wide.matmul(narrowing).matmul(weights).sum().symbol();
+    let text = emitted_root(&tape.into_network(), root);
+    assert!(text.contains(&format!(
+        "    let mut slot_0 = [E::zero(); {}];\n    let mut slot_1 = [E::zero(); {SHARED}];\n",
+        2 * SHARED
+    )));
+    assert!(text.contains("    let value_4 = &mut slot_0;\n"));
+    assert!(text.contains("    let value_5 = &mut slot_1;\n"));
+    assert!(text.contains(&format!(
+        "    let value_6 = slot_0.first_chunk_mut::<{SHARED}>()\
+         .expect(\"the slot holds the value\");\n"
+    )));
+}
+
+#[test]
+fn a_kernel_takes_a_tenant_by_its_bare_name() {
+    let text = product_chain(SHARED);
+    assert!(text.contains("            value_2, [1, 1],\n"));
+    assert!(text.contains("        ),\n        value_3,\n    );\n"));
+    assert!(!text.contains("&value_"));
+    assert!(!text.contains("&mut value_"));
+}
+
+#[test]
+fn a_kernel_borrows_an_array_of_its_own() {
+    let text = product_chain(OWN_LIMIT);
+    assert!(text.contains("            &value_2, [1, 1],\n"));
+    assert!(text.contains("        ),\n        &mut value_3,\n    );\n"));
+}
+
+/// Returns the text of the sum of one element padded with zeros to
+/// `extent` elements, as node 1.
+fn summed_pad(extent: usize) -> String {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([1], [0.0]));
+    let root = x.pad(0, 0, extent).sum().symbol();
+    emitted_root(&tape.into_network(), root)
+}
+
+#[test]
+fn a_padded_tenant_is_cleared_where_it_is_bound() {
+    let text = summed_pad(SHARED);
+    assert!(text.contains(
+        "    let value_1 = &mut slot_0;\n    \
+         value_1.fill(E::zero());\n    \
+         value_1[0] = input_0[0];\n"
+    ));
+}
+
+#[test]
+fn a_padded_array_of_its_own_is_not_cleared_again() {
+    let text = summed_pad(OWN_LIMIT);
+    assert!(text.contains(&format!(
+        "    let mut value_1 = [E::zero(); {OWN_LIMIT}];\n    value_1[0] = input_0[0];\n"
+    )));
+    assert!(!text.contains(".fill("));
+}
+
+#[test]
+fn only_a_padded_tenant_is_cleared() {
+    assert!(!product_chain(SHARED).contains(".fill("));
+}
+
+#[test]
+fn a_tenant_a_result_views_keeps_its_slot_to_the_end() {
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([SHARED, 2], vec![0.0; 2 * SHARED]));
+    let weights = tape.parameter(Tensor::new([2, 2], [0.0; 4]));
+    let product = x.matmul(weights);
+    let transposed = product.transpose().symbol();
+    let later = product.matmul(weights).matmul(weights).matmul(weights);
+    let total = later.sum().symbol();
+    let network = tape.into_network();
+    let text = emitted(&network.entry([transposed, total]).lower(Numerics::Fast));
+    let copy = text
+        .find("    // Result 3 is a view: its elements are copied out.\n")
+        .expect("the transpose is copied out");
+    assert!(copy > listing(&text, 7));
+    assert!(text[copy..].contains("= value_2[index_0 + index_1 * 2];"));
+    assert!(text.ends_with("    (value_3, value_7)\n}\n"));
+    assert_eq!(tenants(&text, slot_of(&text, 2)), [2]);
+    // The products after it do share, so the slot was worth taking.
+    assert_eq!(slot_of(&text, 4), slot_of(&text, 6));
+}
+
+#[test]
+fn a_tenant_read_by_a_deferred_chain_is_live_until_the_chain_is_consumed() {
+    // Node 3 reads node 2 and writes no statement. The loop of node 8
+    // computes it, after the three products in between.
+    let tape: Tape<f64> = Tape::new();
+    let x = tape.input(Tensor::new([SHARED, 1], vec![0.0; SHARED]));
+    let weights = tape.parameter(Tensor::new([1, 1], [0.0]));
+    let deferred = x.matmul(weights).tanh();
+    let later = x.matmul(weights).matmul(weights).matmul(weights);
+    let root = (deferred + later).sum().symbol();
+    let text = emitted_exact(&tape.into_network(), root);
+    assert!(
+        text[listing(&text, 8)..]
+            .contains("total = total + (value_2[index].tanh() + value_6[index]).promote();")
+    );
+    assert_eq!(tenants(&text, slot_of(&text, 2)), [2]);
+    assert_eq!(slot_of(&text, 4), slot_of(&text, 6));
+}
+
+#[test]
+fn a_scattered_tenant_takes_the_totals_at_the_end_of_a_bare_block() {
+    let tape: Tape<f64> = Tape::new();
+    let rows = tape.input(Tensor::new([2, SHARED], vec![0.0; 2 * SHARED]));
+    let selection = tape.leaf(Tensor::selection([1, 3], 4, 1.0));
+    let root = rows.scatter(selection).sum().symbol();
+    let text = emitted_root(&tape.into_network(), root);
+    let volume = 4 * SHARED;
+    assert!(text.contains(&format!(
+        "    let selection_1 = &indices[0..2];\n    \
+         let value_2 = &mut slot_0;\n    \
+         {{\n        \
+         let mut totals: [E::Accumulator; {volume}] = \
+         std::array::from_fn(|_| E::zero().promote());\n"
+    )));
+    assert!(text.contains(
+        "        for (element, total) in value_2.iter_mut().zip(&totals) {\n            \
+         *element = E::demote(total.clone());\n        \
+         }\n    \
+         }\n"
+    ));
+    assert!(!text.contains("totals.map(E::demote)"));
+    assert!(text.contains(&format!(
+        " A scatter holds up to {volume} accumulators as well while it runs.\n"
+    )));
+}
+
+/// Returns the line of the documentation of `text` that states what a
+/// call keeps on its stack.
+fn footprint(text: &str) -> &str {
+    text.lines()
+        .find_map(|line| line.strip_prefix("/// A call keeps "))
+        .expect("the text states its footprint")
+}
+
+#[test]
+fn a_function_without_arrays_states_an_empty_footprint() {
+    let tape: Tape<f64> = Tape::new();
+    let _ = tape.input(Tensor::new([2], [0.0; 2]));
+    let network = tape.into_network();
+    let plan = network
+        .entry(std::iter::empty::<Symbol>())
+        .lower(Numerics::Fast);
+    assert_eq!(footprint(&emitted(&plan)), "no array on its stack.");
+}
+
+#[test]
+fn the_footprint_counts_the_elements_of_own_arrays() {
+    let doubled = |extent: usize| {
+        let tape: Tape<f64> = Tape::new();
+        let x = tape.input(Tensor::new([extent], vec![0.0; extent]));
+        let root = (x + x).symbol();
+        emitted_root(&tape.into_network(), root)
+    };
+    assert_eq!(footprint(&doubled(1)), "1 element in arrays on its stack.");
+    assert_eq!(footprint(&doubled(2)), "2 elements in arrays on its stack.");
+}
+
+#[test]
+fn the_footprint_counts_the_slots_and_what_they_hold() {
+    // The sum is one more element, in an array of its own.
+    assert_eq!(
+        footprint(&summed_product(SHARED)),
+        format!(
+            "{} elements in arrays on its stack, \
+             {SHARED} of them in 1 slot that values share in turn.",
+            SHARED + 1
+        )
+    );
+    assert_eq!(
+        footprint(&product_chain(SHARED)),
+        format!(
+            "{} elements in arrays on its stack, \
+             {} of them in 2 slots that values share in turn.",
+            2 * SHARED + 1,
+            2 * SHARED
+        )
+    );
+}
+
+#[test]
+fn the_footprint_counts_the_accumulators_of_the_largest_scatter() {
+    let scattered = |vocabularies: &[usize]| {
+        let tape: Tape<f64> = Tape::new();
+        let rows = tape.input(Tensor::new([1, 1], [0.0]));
+        let roots: Vec<Symbol> = vocabularies
+            .iter()
+            .map(|&vocabulary| {
+                let selection = tape.leaf(Tensor::selection([0], vocabulary, 1.0));
+                rows.scatter(selection).symbol()
+            })
+            .collect();
+        emitted(&tape.into_network().entry(roots).lower(Numerics::Fast))
+    };
+    assert_eq!(
+        footprint(&scattered(&[1])),
+        "1 element in arrays on its stack. A scatter holds up to 1 accumulator as well while it runs."
+    );
+    assert_eq!(
+        footprint(&scattered(&[2, 5, 3])),
+        "10 elements in arrays on its stack. \
+         A scatter holds up to 5 accumulators as well while it runs."
+    );
+}
+
+#[test]
+fn the_mutability_check_accepts_a_slot_a_value_borrows() {
+    assert_every_mutable_binding_is_written(
+        "let mut slot_0 = [E::zero(); 2];\nlet value_1 = &mut slot_0;\n",
+    );
+    assert_every_mutable_binding_is_written(
+        "let mut slot_0 = [E::zero(); 2];\nlet value_1 = slot_0.first_chunk_mut::<1>();\n",
+    );
+}
+
+#[test]
+fn the_loop_index_check_reads_both_names_of_a_pair() {
+    let unread = "    for (element, total) in pairs {\n        *element = x;\n    }\n";
+    assert!(std::panic::catch_unwind(|| assert_every_loop_index_is_read(unread)).is_err());
+    assert_every_loop_index_is_read(
+        "    for (element, total) in pairs {\n        *element = total;\n    }\n",
+    );
 }

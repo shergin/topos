@@ -2,6 +2,8 @@
 ///
 /// Emit it again instead of editing it.
 ///
+/// A call keeps 297 elements in arrays on its stack, 162 of them in 1 slot that values share in turn.
+///
 /// # Parameters
 /// - `sources`: the plan's packed parameters and leaves, from `Plan::sources`.
 /// - `input_0`: node 0, shaped `[1, 2, 7, 7]`.
@@ -15,6 +17,7 @@ pub fn convolution_strided<E: topos::Element + Copy>(
     input_0: &[E; 98],
 ) -> [E; 27] {
     let sources = sources.of(topos::Fingerprint::new(0x7233_609a_1ace_2110));
+    let mut slot_0 = [E::zero(); 162];
 
     //    0  Input                             [1, 2, 7, 7]
     //    1  Parameter                         [3, 2, 3, 3]
@@ -27,7 +30,7 @@ pub fn convolution_strided<E: topos::Element + Copy>(
     //    4  Unfold         3  axis=4 size=3 step=2 dilation=1 [1, 2, 3, 3, 3, 3]
     //    5  Permute        4  order=[0, 2, 4, 1, 3, 5] [1, 3, 3, 2, 3, 3]
     //    6  Reshape        5  shape=[9, 18]   [9, 18]
-    let mut value_6 = [E::zero(); 162];
+    let value_6 = &mut slot_0;
     for index_1 in 0..3 {
         for index_2 in 0..3 {
             for index_3 in 0..2 {
@@ -57,7 +60,7 @@ pub fn convolution_strided<E: topos::Element + Copy>(
     let mut value_9 = [E::zero(); 27];
     topos::reference::multiply_into(
         &topos::GemmTask::new(
-            &value_6, [18, 1],
+            value_6, [18, 1],
             &value_8, [3, 1],
             9, 18, 3,
         ),

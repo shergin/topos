@@ -2,6 +2,8 @@
 ///
 /// Emit it again instead of editing it.
 ///
+/// A call keeps 36 elements in arrays on its stack.
+///
 /// # Parameters
 /// - `sources`: the plan's packed parameters and leaves, from `Plan::sources`.
 /// - `input_0`: node 0, shaped `[3, 4]`.

@@ -2,6 +2,8 @@
 ///
 /// Emit it again instead of editing it.
 ///
+/// A call keeps 2994 elements in arrays on its stack, 1893 of them in 4 slots that values share in turn.
+///
 /// # Parameters
 /// - `sources`: the plan's packed parameters and leaves, from `Plan::sources`.
 /// - `input_0`: node 0, shaped `[1, 2, 7, 7]`.
@@ -23,6 +25,10 @@ pub fn folds_portable<E: topos::Element + Copy>(
     input_0: &[E; 98],
 ) -> ([E; 1], [E; 98], [E; 98], [E; 98], [E; 54], [E; 3], [E; 54], [E; 2]) {
     let sources = sources.of(topos::Fingerprint::new(0xf20b_d842_9f0e_c626));
+    let mut slot_0 = [E::zero(); 882];
+    let mut slot_1 = [E::zero(); 432];
+    let mut slot_2 = [E::zero(); 432];
+    let mut slot_3 = [E::zero(); 147];
 
     //    0  Input                             [1, 2, 7, 7]
     //    1  Parameter                         [3, 2, 3, 3]
@@ -38,7 +44,8 @@ pub fn folds_portable<E: topos::Element + Copy>(
     let parameter_4 = &sources[111..113];
 
     //    5  Pad            0  axis=2 start=1 full_extent=9 [1, 2, 9, 7]
-    let mut value_5 = [E::zero(); 126];
+    let value_5 = slot_0.first_chunk_mut::<126>().expect("the slot holds the value");
+    value_5.fill(E::zero());
     for index_1 in 0..2 {
         for index_2 in 0..7 {
             for index_3 in 0..7 {
@@ -48,7 +55,8 @@ pub fn folds_portable<E: topos::Element + Copy>(
     }
 
     //    6  Pad            5  axis=3 start=1 full_extent=9 [1, 2, 9, 9]
-    let mut value_6 = [E::zero(); 162];
+    let value_6 = slot_1.first_chunk_mut::<162>().expect("the slot holds the value");
+    value_6.fill(E::zero());
     for index_1 in 0..2 {
         for index_2 in 0..9 {
             for index_3 in 0..7 {
@@ -61,7 +69,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     //    8  Unfold         7  axis=4 size=3 step=1 dilation=1 [1, 2, 7, 3, 7, 3]
     //    9  Permute        8  order=[0, 2, 4, 1, 3, 5] [1, 7, 7, 2, 3, 3]
     //   10  Reshape        9  shape=[49, 18]  [49, 18]
-    let mut value_10 = [E::zero(); 882];
+    let value_10 = &mut slot_0;
     for index_1 in 0..7 {
         for index_2 in 0..7 {
             for index_3 in 0..2 {
@@ -88,19 +96,19 @@ pub fn folds_portable<E: topos::Element + Copy>(
     }
 
     //   13  MatMul         10, 12             [49, 3]
-    let mut value_13 = [E::zero(); 147];
+    let value_13 = slot_1.first_chunk_mut::<147>().expect("the slot holds the value");
     topos::reference::multiply_into(
         &topos::GemmTask::new(
-            &value_10, [18, 1],
+            value_10, [18, 1],
             &value_12, [3, 1],
             49, 18, 3,
         ),
-        &mut value_13,
+        value_13,
     );
 
     //   14  BroadcastAlong 2  axis=0 extent=49 [49, 3]
     //   15  Add            13, 14             [49, 3]
-    let mut value_15 = [E::zero(); 147];
+    let value_15 = slot_2.first_chunk_mut::<147>().expect("the slot holds the value");
     for index_0 in 0..49 {
         for index_1 in 0..3 {
             value_15[index_0 * 3 + index_1] = value_13[index_0 * 3 + index_1] + parameter_2[index_1];
@@ -110,7 +118,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     //   16  Reshape        15  shape=[1, 7, 7, 3] [1, 7, 7, 3]
     //   17  Permute        16  order=[0, 3, 1, 2] [1, 3, 7, 7]
     //   18  Tanh           17                 [1, 3, 7, 7]
-    let mut value_18 = [E::zero(); 147];
+    let value_18 = &mut slot_3;
     for index_1 in 0..3 {
         for index_2 in 0..7 {
             for index_3 in 0..7 {
@@ -120,7 +128,8 @@ pub fn folds_portable<E: topos::Element + Copy>(
     }
 
     //   19  Pad            18  axis=2 start=1 full_extent=9 [1, 3, 9, 7]
-    let mut value_19 = [E::zero(); 189];
+    let value_19 = slot_1.first_chunk_mut::<189>().expect("the slot holds the value");
+    value_19.fill(E::zero());
     for index_1 in 0..3 {
         for index_2 in 0..7 {
             for index_3 in 0..7 {
@@ -130,7 +139,8 @@ pub fn folds_portable<E: topos::Element + Copy>(
     }
 
     //   20  Pad            19  axis=3 start=1 full_extent=9 [1, 3, 9, 9]
-    let mut value_20 = [E::zero(); 243];
+    let value_20 = slot_2.first_chunk_mut::<243>().expect("the slot holds the value");
+    value_20.fill(E::zero());
     for index_1 in 0..3 {
         for index_2 in 0..9 {
             for index_3 in 0..7 {
@@ -143,7 +153,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     //   22  Unfold         21  axis=4 size=3 step=2 dilation=1 [1, 3, 4, 3, 4, 3]
     //   23  Permute        22  order=[0, 2, 4, 1, 3, 5] [1, 4, 4, 3, 3, 3]
     //   24  Reshape        23  shape=[16, 27] [16, 27]
-    let mut value_24 = [E::zero(); 432];
+    let value_24 = &mut slot_1;
     for index_1 in 0..4 {
         for index_2 in 0..4 {
             for index_3 in 0..3 {
@@ -173,7 +183,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     let mut value_27 = [E::zero(); 32];
     topos::reference::multiply_into(
         &topos::GemmTask::new(
-            &value_24, [27, 1],
+            value_24, [27, 1],
             &value_26, [2, 1],
             16, 27, 2,
         ),
@@ -296,14 +306,14 @@ pub fn folds_portable<E: topos::Element + Copy>(
 
     //   56  Permute        26  order=[1, 0]   [2, 27]
     //   57  MatMul         50, 56             [16, 27]
-    let mut value_57 = [E::zero(); 432];
+    let value_57 = &mut slot_2;
     topos::reference::multiply_into(
         &topos::GemmTask::new(
             &value_50, [2, 1],
             &value_26, [1, 2],
             16, 2, 27,
         ),
-        &mut value_57,
+        value_57,
     );
 
     //   58  Permute        24  order=[1, 0]   [27, 16]
@@ -311,7 +321,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     let mut value_59 = [E::zero(); 54];
     topos::reference::multiply_into(
         &topos::GemmTask::new(
-            &value_24, [1, 27],
+            value_24, [1, 27],
             &value_50, [2, 1],
             27, 16, 2,
         ),
@@ -322,7 +332,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     let leaf_60 = &sources[121..122];
 
     //   61  Add            60, 57             [16, 27]
-    let mut value_61 = [E::zero(); 432];
+    let value_61 = &mut slot_1;
     for index in 0..432 {
         value_61[index] = leaf_60[0] + value_57[index];
     }
@@ -367,7 +377,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     let leaf_71 = &sources[125..126];
 
     //   72  Add            71, 70             [1, 4, 4, 3, 3, 3]
-    let mut value_72 = [E::zero(); 432];
+    let value_72 = &mut slot_2;
     for index in 0..432 {
         value_72[index] = leaf_71[0] + value_61[index];
     }
@@ -378,7 +388,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
 
     //   75  Add            74, 73             [1, 3, 4, 3, 4, 3]
     //   76  Fold           75  axis=4 size=3 step=2 dilation=1 extent=9 [1, 3, 4, 3, 9]
-    let mut value_76 = [E::zero(); 324];
+    let value_76 = slot_1.first_chunk_mut::<324>().expect("the slot holds the value");
     for index_1 in 0..3 {
         for index_2 in 0..4 {
             for index_3 in 0..3 {
@@ -410,7 +420,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
 
     //   78  Add            77, 76             [1, 3, 4, 3, 9]
     //   79  Fold           78  axis=2 size=3 step=2 dilation=1 extent=9 [1, 3, 9, 9]
-    let mut value_79 = [E::zero(); 243];
+    let value_79 = slot_2.first_chunk_mut::<243>().expect("the slot holds the value");
     for index_1 in 0..3 {
         for index_2 in 0..9 {
             for index_4 in 0..9 {
@@ -439,7 +449,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     let leaf_80 = &sources[128..129];
 
     //   81  Add            80, 79             [1, 3, 9, 9]
-    let mut value_81 = [E::zero(); 243];
+    let value_81 = slot_1.first_chunk_mut::<243>().expect("the slot holds the value");
     for index in 0..243 {
         value_81[index] = leaf_80[0] + value_79[index];
     }
@@ -449,7 +459,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     let leaf_83 = &sources[129..130];
 
     //   84  Add            83, 82             [1, 3, 9, 7]
-    let mut value_84 = [E::zero(); 189];
+    let value_84 = slot_2.first_chunk_mut::<189>().expect("the slot holds the value");
     for index_1 in 0..3 {
         for index_2 in 0..9 {
             for index_3 in 0..7 {
@@ -473,7 +483,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     let leaf_92 = &sources[132..133];
 
     //   93  Add            92, 91             [1, 3, 7, 7]
-    let mut value_93 = [E::zero(); 147];
+    let value_93 = slot_1.first_chunk_mut::<147>().expect("the slot holds the value");
     for index_1 in 0..3 {
         for index_2 in 0..7 {
             for index_3 in 0..7 {
@@ -487,7 +497,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     let leaf_95 = &sources[133..134];
 
     //   96  Add            95, 94             [1, 7, 7, 3]
-    let mut value_96 = [E::zero(); 147];
+    let value_96 = slot_2.first_chunk_mut::<147>().expect("the slot holds the value");
     for index_1 in 0..7 {
         for index_2 in 0..7 {
             for index_3 in 0..3 {
@@ -501,7 +511,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     let leaf_98 = &sources[134..135];
 
     //   99  Add            98, 97             [49, 3]
-    let mut value_99 = [E::zero(); 147];
+    let value_99 = slot_1.first_chunk_mut::<147>().expect("the slot holds the value");
     for index in 0..147 {
         value_99[index] = leaf_98[0] + value_96[index];
     }
@@ -510,7 +520,7 @@ pub fn folds_portable<E: topos::Element + Copy>(
     let leaf_100 = &sources[135..136];
 
     //  101  Add            100, 99            [49, 3]
-    let mut value_101 = [E::zero(); 147];
+    let value_101 = slot_2.first_chunk_mut::<147>().expect("the slot holds the value");
     for index in 0..147 {
         value_101[index] = leaf_100[0] + value_99[index];
     }
@@ -543,8 +553,8 @@ pub fn folds_portable<E: topos::Element + Copy>(
     let mut value_110 = [E::zero(); 54];
     topos::reference::multiply_into(
         &topos::GemmTask::new(
-            &value_10, [1, 18],
-            &value_101, [3, 1],
+            value_10, [1, 18],
+            value_101, [3, 1],
             18, 49, 3,
         ),
         &mut value_110,

@@ -2,6 +2,8 @@
 ///
 /// Emit it again instead of editing it.
 ///
+/// A call keeps 906 elements in arrays on its stack, 252 of them in 1 slot that values share in turn.
+///
 /// # Parameters
 /// - `sources`: the plan's packed parameters and leaves, from `Plan::sources`.
 /// - `input_0`: node 0, shaped `[2, 3, 4, 5]`.
@@ -21,6 +23,7 @@ pub fn batched<E: topos::Element + Copy>(
     input_1: &[E; 24],
 ) -> ([E; 120], [E; 12], [E; 378], [E; 144]) {
     let sources = sources.of(topos::Fingerprint::new(0xa326_4710_1679_4484));
+    let mut slot_0 = [E::zero(); 252];
 
     //    0  Input                             [2, 3, 4, 5]
     //    1  Input                             [1, 2, 3, 4]
@@ -76,7 +79,8 @@ pub fn batched<E: topos::Element + Copy>(
 
     //    8  Mul            5, 5               [2, 3, 4, 6]
     //    9  Pad            8  axis=2 start=1 full_extent=7 [2, 3, 7, 6]
-    let mut value_9 = [E::zero(); 252];
+    let value_9 = &mut slot_0;
+    value_9.fill(E::zero());
     for index_0 in 0..2 {
         for index_1 in 0..3 {
             for index_2 in 0..4 {
